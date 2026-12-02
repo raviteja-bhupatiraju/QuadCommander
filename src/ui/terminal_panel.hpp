@@ -1,0 +1,94 @@
+// Integrated terminal: a shell behind a pseudo terminal (Windows ConPTY, a POSIX pty elsewhere),
+// drawn here from a qc::term::Screen. Everything is an ordinary window of this app: focus, keys,
+// painting and Unicode do not depend on another process's window.
+#pragma once
+#include <wx/window.h>
+
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <filesystem>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "qc/platform/terminal_profiles.hpp"
+#include "qc/terminal_screen.hpp"
+
+namespace qc {
+class Pty;
+}
+
+namespace qc::ui {
+
+class TerminalPanel : public wxWindow {
+public:
+    explicit TerminalPanel(wxWindow* parent);
+    ~TerminalPanel() override;
+
+    static bool supported();
+    // Shells to offer: Windows Terminal's profiles, the usual Windows shells and every installed WSL
+    // distribution on Windows; /etc/shells elsewhere.
+    static std::vector<ShellProfile> available_shells();
+    // The shell used when the settings leave it empty: Windows Terminal's default profile (or
+    // PowerShell) on Windows, $SHELL elsewhere.
+    static std::string system_default_shell();
+    // A terminal has the keyboard: the app's shortcuts leave its keys alone (Ctrl+D is end of
+    // input there, not "add favorite").
+    static bool console_has_keyboard();
+
+    // Starts the shell in `dir` (replacing a running one). `shell` is a command line; empty means
+    // the system default. False if it could not be started.
+    // `fontFace` empty: chosen automatically (see monospace_face in the .cpp).
+    bool start(const std::filesystem::path& dir, const std::string& shell = {}, const std::string& fontFace = {});
+    // Gathers what starting a terminal needs (installed fonts, Windows Terminal's profiles) on a
+    // background thread, so the first terminal does not wait for it.
+    static void prefetch();
+    bool running() const;
+    void focus_terminal();
+    void refresh();
+
+    std::function<void()> onToggleKey;  // unused: F4 reaches the app's own shortcut
+    std::function<void()> onExited;     // the shell ended (exit, Ctrl+D, ...)
+
+private:
+    struct Pos {
+        std::uint64_t line = 0;
+        int col = 0;
+        auto operator<=>(const Pos&) const = default;
+    };
+    void on_output(std::string bytes);  // reader thread
+    void flush_output();
+    void send(const std::string& bytes);
+    void paint();
+    void fit_screen();
+    void set_font_points(int points);
+    std::uint64_t top_line() const;  // first line shown
+    std::optional<Pos> cell_at(wxPoint p) const;
+    bool selected(std::uint64_t line, int col) const;
+    void copy_selection();
+    void paste();
+    void scroll_view(int lines);  // positive: back into the scrollback
+    void on_char_hook(wxKeyEvent& e);
+    void on_char(wxKeyEvent& e);
+
+    std::unique_ptr<Pty> pty_;
+    term::Screen screen_{80, 24};
+    std::mutex mu_;                // guards pending_ and flushQueued_ (filled by the reader thread)
+    std::string pending_;
+    bool flushQueued_ = false;
+    std::atomic<bool> exited_{false};
+    wxFont font_, bold_;
+    int fontPoints_ = 10;
+    wxSize cell_{8, 16};
+    std::optional<std::uint64_t> viewTop_;  // scrolled back: first line shown; nullopt: follow the end
+    std::optional<Pos> selA_, selB_;        // selection anchor and end
+    bool selecting_ = false;
+    std::chrono::steady_clock::time_point startedAt_;  // for the start-up timing in the log
+    bool firstOutputLogged_ = false;
+};
+
+}  // namespace qc::ui

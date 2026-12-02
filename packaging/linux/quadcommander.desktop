@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Quad Commander
+GenericName=File Manager
+Comment=Quad-pane file manager
+Exec=quadcommander %F
+Icon=quadcommander
+Terminal=false
+Categories=Utility;FileTools;FileManager;
+MimeType=inode/directory;
+StartupWMClass=quadcommander

@@ -1,0 +1,190 @@
+#include <doctest/doctest.h>
+
+#include "qc/terminal_screen.hpp"
+
+using qc::term::Color;
+using qc::term::Screen;
+
+namespace {
+// The text of screen row y, trailing blanks dropped.
+std::string row_text(const Screen& s, int y) {
+    const auto n = s.first_line() + s.scrollback_size() + static_cast<std::uint64_t>(y);
+    return s.text(n, 0, n, s.cols() - 1);
+}
+}  // namespace
+
+TEST_CASE("terminal: text, line feeds and deferred wrapping") {
+    Screen s(10, 3);
+    s.feed("hello\r\nworld");
+    CHECK(row_text(s, 0) == "hello");
+    CHECK(row_text(s, 1) == "world");
+    CHECK(s.cursor_x() == 5);
+    CHECK(s.cursor_y() == 1);
+
+    Screen w(5, 3);
+    w.feed("abcde");  // fills the row: the cursor waits on the last column
+    CHECK(w.cursor_x() == 4);
+    CHECK(w.cursor_y() == 0);
+    w.feed("f");  // only now wraps
+    CHECK(row_text(w, 1) == "f");
+    CHECK(w.screen_row(0).wrapped);
+    CHECK(w.text(w.first_line(), 0, w.first_line() + 1, 4) == "abcdef");  // soft wrap joins
+}
+
+TEST_CASE("terminal: UTF-8 split across reads, wide characters and combining marks") {
+    Screen s(10, 2);
+    const std::string text = "\xC3\xA9\xE2\x94\x8C\xE6\x97\xA5x";  // é ┌ 日 x
+    s.feed(text.substr(0, 1));  // half of é
+    s.feed(text.substr(1));
+    const auto& r = s.screen_row(0);
+    CHECK(r.cells[0].ch == U'é');
+    CHECK(r.cells[1].ch == U'┌');
+    CHECK(r.cells[2].ch == U'日');
+    CHECK(r.cells[2].width == 2);
+    CHECK(r.cells[3].width == 0);  // right half of 日
+    CHECK(r.cells[4].ch == U'x');
+    CHECK(row_text(s, 0) == text);
+
+    CHECK(qc::term::char_width(U'a') == 1);
+    CHECK(qc::term::char_width(U'́') == 0);   // combining acute
+    CHECK(qc::term::char_width(U'\U0001F600') == 2);  // emoji
+    CHECK(qc::term::char_width(U'가') == 2);   // Hangul
+
+    Screen edge(4, 2);
+    edge.feed("abc\xE6\x97\xA5");  // no room for a wide character in the last column: it wraps
+    CHECK(row_text(edge, 0) == "abc");
+    CHECK(edge.screen_row(1).cells[0].ch == U'日');
+}
+
+TEST_CASE("terminal: colours and attributes") {
+    Screen s(20, 2);
+    s.feed("\x1b[1;31mA\x1b[0m\x1b[38;5;208mB\x1b[48;2;1;2;3mC\x1b[38:2::9:8:7mD\x1b[7;94mE\x1b[mF");
+    const auto& c = s.screen_row(0).cells;
+    CHECK(c[0].attr.bold);
+    CHECK(c[0].attr.fg == Color::indexed(1));
+    CHECK(c[1].attr.fg == Color::indexed(208));
+    CHECK_FALSE(c[1].attr.bold);
+    CHECK(c[2].attr.bg == Color::rgb(1, 2, 3));
+    CHECK(c[3].attr.fg == Color::rgb(9, 8, 7));
+    CHECK(c[4].attr.inverse);
+    CHECK(c[4].attr.fg == Color::indexed(12));
+    CHECK(c[5].attr == qc::term::Attr{});
+}
+
+TEST_CASE("terminal: cursor movement and erasing") {
+    Screen s(10, 4);
+    s.feed("0123456789\r\nabcdefghij");
+    s.feed("\x1b[1;4H");  // row 1, column 4
+    CHECK(s.cursor_x() == 3);
+    CHECK(s.cursor_y() == 0);
+    s.feed("\x1b[K");  // erase to the end of the row
+    CHECK(row_text(s, 0) == "012");
+    s.feed("\x1b[2;3H\x1b[2X");  // erase two characters
+    CHECK(row_text(s, 1) == "ab  efghij");
+    s.feed("\x1b[2J");
+    CHECK(row_text(s, 0).empty());
+    CHECK(row_text(s, 1).empty());
+    s.feed("\x1b[5;20H");  // clamped to the screen
+    CHECK(s.cursor_x() == 9);
+    CHECK(s.cursor_y() == 3);
+}
+
+TEST_CASE("terminal: scrolling keeps the scrollback; the alternate screen does not") {
+    Screen s(5, 3, 100);
+    s.feed("1\r\n2\r\n3\r\n4\r\n5");
+    CHECK(s.scrollback_size() == 2);
+    CHECK(s.text(s.first_line(), 0, s.first_line(), 4) == "1");
+    CHECK(row_text(s, 0) == "3");
+    CHECK(row_text(s, 2) == "5");
+
+    s.feed("\x1b[?1049h");  // full-screen program
+    CHECK(s.alt_screen());
+    CHECK(row_text(s, 0).empty());
+    s.feed("a\r\nb\r\nc\r\nd\r\ne");
+    CHECK(s.scrollback_size() == 2);  // unchanged
+    s.feed("\x1b[?1049l");  // back: the shell's screen and cursor as they were
+    CHECK_FALSE(s.alt_screen());
+    CHECK(row_text(s, 2) == "5");
+    CHECK(s.cursor_x() == 1);
+    CHECK(s.cursor_y() == 2);
+
+    Screen region(5, 4);
+    region.feed("a\r\nb\r\nc\r\nd");
+    region.feed("\x1b[2;3r");     // scroll region rows 2..3
+    region.feed("\x1b[3;1H\n");  // line feed at the region's bottom scrolls only the region
+    CHECK(row_text(region, 0) == "a");
+    CHECK(row_text(region, 1) == "c");
+    CHECK(row_text(region, 2).empty());
+    CHECK(row_text(region, 3) == "d");
+    CHECK(region.scrollback_size() == 0);  // a region not at the top keeps nothing
+}
+
+TEST_CASE("terminal: inserting and deleting characters and lines") {
+    Screen s(6, 3);
+    s.feed("abcdef\x1b[1;2H\x1b[2@");
+    CHECK(row_text(s, 0) == "a  bcd");
+    s.feed("\x1b[3P");
+    CHECK(row_text(s, 0) == "acd");
+    s.feed("\r\nxyz\r\n123\x1b[2;1H\x1b[L");
+    CHECK(row_text(s, 1).empty());
+    CHECK(row_text(s, 2) == "xyz");
+    s.feed("\x1b[M");
+    CHECK(row_text(s, 1) == "xyz");
+    s.feed("\x1b[?4h");  // private mode 4 (smooth scrolling) must not switch on insert mode
+    s.feed("\x1b[1;1HZ");
+    CHECK(row_text(s, 0) == "Zcd");
+}
+
+TEST_CASE("terminal: resize keeps the cursor line and takes lines back from the scrollback") {
+    Screen s(10, 4);
+    s.feed("1\r\n2\r\n3\r\n4");
+    s.resize(10, 2);
+    CHECK(row_text(s, 0) == "3");
+    CHECK(row_text(s, 1) == "4");
+    CHECK(s.cursor_y() == 1);
+    CHECK(s.scrollback_size() == 2);
+    s.resize(10, 4);
+    CHECK(row_text(s, 0) == "1");
+    CHECK(row_text(s, 3) == "4");
+    CHECK(s.cursor_y() == 3);
+    s.resize(3, 4);
+    CHECK(s.cols() == 3);
+    CHECK(s.cursor_x() <= 2);
+}
+
+TEST_CASE("terminal: replies, title, line drawing") {
+    Screen s(20, 5);
+    s.feed("ab\x1b[6n\x1b[c");
+    CHECK(s.take_replies() == "\x1b[1;3R\x1b[?1;2c");
+    CHECK(s.take_replies().empty());
+    s.feed("\x1b]0;my title\x07");
+    CHECK(s.title() == "my title");
+    s.feed("\x1b]2;other\x1b\\");
+    CHECK(s.title() == "other");
+    s.feed("\r\n\x1b(0lqk\x1b(B");
+    CHECK(row_text(s, 1) == "\xE2\x94\x8C\xE2\x94\x80\xE2\x94\x90");  // ┌─┐
+    s.feed("\x1bP1$r ignored \x1b\\x");  // a device control string is skipped
+    CHECK(row_text(s, 1) == "\xE2\x94\x8C\xE2\x94\x80\xE2\x94\x90x");
+}
+
+TEST_CASE("terminal: keys as xterm sends them") {
+    using qc::term::encode_char;
+    using qc::term::encode_key;
+    using qc::term::Mods;
+    CHECK(encode_key("Up", {}, false) == "\x1b[A");
+    CHECK(encode_key("Up", {}, true) == "\x1bOA");
+    CHECK(encode_key("Left", Mods{false, false, true}, false) == "\x1b[1;5D");
+    CHECK(encode_key("Delete", {}, false) == "\x1b[3~");
+    CHECK(encode_key("F1", {}, false) == "\x1bOP");
+    CHECK(encode_key("F5", {}, false) == "\x1b[15~");
+    CHECK(encode_key("F12", Mods{true, false, false}, false) == "\x1b[24;2~");
+    CHECK(encode_key("Backspace", {}, false) == "\x7f");
+    CHECK(encode_key("Tab", Mods{true, false, false}, false) == "\x1b[Z");
+    CHECK(encode_key("Enter", {}, false) == "\r");
+    CHECK(encode_char(U'd', Mods{false, false, true}) == "\x04");  // Ctrl+D: end of input
+    CHECK(encode_char(U'C', Mods{false, false, true}) == "\x03");
+    CHECK(encode_char(U'x', Mods{false, true, false}) == "\x1bx");
+    CHECK(encode_char(U'é', {}) == "\xC3\xA9");
+    CHECK(qc::term::encode_paste("a\r\nb\nc", false) == "a\rb\rc");
+    CHECK(qc::term::encode_paste("x", true) == "\x1b[200~x\x1b[201~");
+}

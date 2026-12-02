@@ -1,0 +1,127 @@
+#include "progress_panel.hpp"
+#include "wx_all.hpp"
+
+#include <wx/button.h>
+#include <wx/gauge.h>
+#include <wx/sizer.h>
+#include <wx/stattext.h>
+#include <wx/utils.h>
+
+#include "format.hpp"
+#include "qc/path_util.hpp"
+
+namespace qc::ui {
+
+namespace {
+wxString eta_text(double s) {
+    if (s < 0) { return "--"; }
+    const int sec = static_cast<int>(s);
+    return sec >= 3600 ? wxString::Format("%d:%02d:%02d", sec / 3600, sec / 60 % 60, sec % 60)
+                       : wxString::Format("%d:%02d", sec / 60, sec % 60);
+}
+}  // namespace
+
+ProgressPanel::ProgressPanel(wxWindow* parent, OperationQueue& queue)
+    : wxPanel(parent), queue_(queue), timer_(this) {
+    sizer_ = new wxBoxSizer(wxVERTICAL);
+    SetSizer(sizer_);
+    Bind(wxEVT_TIMER, [this](wxTimerEvent&) { refresh(); });
+    timer_.Start(200);
+    Hide();
+}
+
+ProgressPanel::Row& ProgressPanel::row_for(const JobInfo& j) {
+    if (const auto it = rows_.find(j.id); it != rows_.end()) {
+        return it->second;
+    }
+    Row r;
+    r.panel = new wxPanel(this);
+    auto* h = new wxBoxSizer(wxHORIZONTAL);
+    r.title = new wxStaticText(r.panel, wxID_ANY, wx_from_utf8(j.title), wxDefaultPosition, wxSize(260, -1), wxST_ELLIPSIZE_END);
+    r.gauge = new wxGauge(r.panel, wxID_ANY, 1000, wxDefaultPosition, wxSize(220, -1));
+    r.detail = new wxStaticText(r.panel, wxID_ANY, "", wxDefaultPosition, wxSize(300, -1), wxST_ELLIPSIZE_END);
+    r.pause = new wxButton(r.panel, wxID_ANY, _("Pause"), wxDefaultPosition, wxDefaultSize, wxBU_EXACTFIT);
+    r.cancel = new wxButton(r.panel, wxID_ANY, _("Cancel"), wxDefaultPosition, wxDefaultSize, wxBU_EXACTFIT);
+    r.errors = new wxButton(r.panel, wxID_ANY, _("Errors..."), wxDefaultPosition, wxDefaultSize, wxBU_EXACTFIT);
+    r.errors->Hide();
+    h->Add(r.title, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
+    h->Add(r.gauge, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
+    h->Add(r.detail, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
+    h->Add(r.pause, 0, wxRIGHT, 4);
+    h->Add(r.cancel, 0, wxRIGHT, 4);
+    h->Add(r.errors, 0);
+    r.panel->SetSizer(h);
+    sizer_->Add(r.panel, 0, wxEXPAND | wxALL, 2);
+    const JobId id = j.id;
+    r.pause->Bind(wxEVT_BUTTON, [this, id](wxCommandEvent&) {
+        const auto jobs = queue_.jobs();
+        for (const auto& jj : jobs) {
+            if (jj.id == id) {
+                jj.state == JobState::Paused ? queue_.resume(id) : queue_.pause(id);
+            }
+        }
+    });
+    r.cancel->Bind(wxEVT_BUTTON, [this, id](wxCommandEvent&) {
+        if (onCancelRequested) { onCancelRequested(id); }
+        queue_.cancel(id);
+    });
+    r.errors->Bind(wxEVT_BUTTON, [this, id](wxCommandEvent&) { if (onShowErrors) { onShowErrors(id); } });
+    return rows_.emplace(id, std::move(r)).first->second;
+}
+
+void ProgressPanel::refresh() {
+    const auto jobs = queue_.jobs();
+    bool any = false;
+    const auto now = wxGetLocalTimeMillis();
+    for (const auto& j : jobs) {
+        auto it = rows_.find(j.id);
+        if (it == rows_.end() && is_finished(j.state) && j.progress.failed == 0) {
+            continue;  // finished cleanly before we ever showed it
+        }
+        auto& r = row_for(j);
+        if (r.dismissed) {
+            continue;
+        }
+        const bool finished = is_finished(j.state);
+        if (finished && r.finishedAt == 0) {
+            r.finishedAt = now;
+        }
+        const bool hasErrors = finished && j.progress.failed > 0;
+        if (finished && !hasErrors && now - r.finishedAt > 3000) {
+            r.dismissed = true;
+            r.panel->Hide();
+            continue;
+        }
+        any = true;
+        const auto& p = j.progress;
+        r.gauge->SetValue(p.bytesTotal ? static_cast<int>(1000.0 * static_cast<double>(p.bytesDone) / static_cast<double>(p.bytesTotal))
+                                       : (finished ? 1000 : 0));
+        wxString d;
+        switch (j.state) {
+        case JobState::Pending: d = _("Waiting..."); break;
+        case JobState::Paused: d = _("Paused"); break;
+        case JobState::Cancelled: d = _("Cancelled"); break;
+        case JobState::Completed: d = _("Done"); break;
+        case JobState::CompletedWithErrors: d = wxString::Format(_("%llu failed, %llu skipped"),
+                                                                 static_cast<unsigned long long>(p.failed), static_cast<unsigned long long>(p.skipped)); break;
+        case JobState::Running:
+            d = wxString::Format(_("%s/s, ETA %s  %s"), human_size(static_cast<std::int64_t>(p.bytesPerSecond)),
+                                 eta_text(p.etaSeconds), wx_from_utf8(qc::to_utf8(p.current.filename())));
+            break;
+        }
+        r.detail->SetLabel(d);
+        r.pause->SetLabel(j.state == JobState::Paused ? _("Resume") : _("Pause"));
+        r.pause->Show(!finished);
+        r.cancel->Show(!finished);
+        r.errors->Show(hasErrors);
+        r.panel->Layout();
+    }
+    if (any != IsShown()) {
+        Show(any);
+        GetParent()->Layout();
+    } else {
+        Layout();
+    }
+}
+
+}  // namespace qc::ui

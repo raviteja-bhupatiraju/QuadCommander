@@ -1,0 +1,5 @@
+Checks: >
+  bugprone-*,performance-*,modernize-*,readability-braces-around-statements,
+  -modernize-use-trailing-return-type,-bugprone-easily-swappable-parameters
+WarningsAsErrors: ''
+HeaderFilterRegex: 'src/.*'

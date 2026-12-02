@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key><string>Quad Commander</string>
+  <key>CFBundleDisplayName</key><string>Quad Commander</string>
+  <key>CFBundleIdentifier</key><string>org.quadcommander.app</string>
+  <key>CFBundleVersion</key><string>@PROJECT_VERSION@</string>
+  <key>CFBundleShortVersionString</key><string>@PROJECT_VERSION@</string>
+  <key>CFBundleExecutable</key><string>quadcommander</string>
+  <key>CFBundleIconFile</key><string>quadcommander.icns</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
+  <key>LSMinimumSystemVersion</key><string>11.0</string>
+  <!-- Shown when macOS asks for access to protected folders. -->
+  <key>NSDesktopFolderUsageDescription</key><string>Quad Commander lists the files in your Desktop folder.</string>
+  <key>NSDocumentsFolderUsageDescription</key><string>Quad Commander lists the files in your Documents folder.</string>
+  <key>NSDownloadsFolderUsageDescription</key><string>Quad Commander lists the files in your Downloads folder.</string>
+  <key>NSRemovableVolumesUsageDescription</key><string>Quad Commander lists the files on removable volumes.</string>
+</dict>
+</plist>

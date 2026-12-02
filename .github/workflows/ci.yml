@@ -1,0 +1,56 @@
+name: CI
+on: [push, pull_request]
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dependencies
+        run: sudo apt-get update && sudo apt-get install -y ninja-build libwxgtk3.2-dev xvfb g++-14
+      - name: Configure
+        run: cmake --preset debug -DCMAKE_CXX_COMPILER=g++-14
+      - name: Build
+        run: cmake --build --preset debug
+      - name: Test
+        run: ctest --preset debug
+      - name: UI self-test
+        run: sh scripts/run-self-test.sh build/debug/src/app/quadcommander
+  linux-packages:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dependencies
+        run: sudo apt-get update && sudo apt-get install -y ninja-build libwxgtk3.2-dev g++-14 rpm fakeroot patchelf librsvg2-bin desktop-file-utils squashfs-tools
+      - name: Build .deb, .rpm and AppImage
+        run: CXX=g++-14 scripts/package-linux.sh all
+      - uses: actions/upload-artifact@v4
+        with: { name: linux-packages, path: dist/linux/ }
+  sanitizers:
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix: { preset: [asan-ubsan, tsan] }
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y ninja-build g++-14
+      - run: cmake --preset ${{ matrix.preset }} -DCMAKE_CXX_COMPILER=g++-14 -DQC_BUILD_UI=OFF
+      - run: cmake --build --preset ${{ matrix.preset }}
+      - run: ctest --preset ${{ matrix.preset }}
+  macos:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install wxwidgets ninja
+      - run: cmake --preset debug
+      - run: cmake --build --preset debug
+      - run: ctest --preset debug
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: wxWidgets via vcpkg
+        run: vcpkg install wxwidgets:x64-windows
+      - name: Configure
+        run: cmake --preset debug -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake"
+      - run: cmake --build --preset debug
+      - run: ctest --preset debug

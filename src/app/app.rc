@@ -1,0 +1,10 @@
+// Windows resources: application icon and manifest (visual styles, per-monitor DPI, long paths).
+// wx.rc normally embeds its own manifest; ours replaces it so the extra settings apply.
+#define wxUSE_NO_MANIFEST 1
+#include "wx/msw/wx.rc"
+
+aaaa ICON "quadcommander.ico"
+1 24 "qc.manifest"
+
+// Symbols Nerd Font (MIT): Powerline and file-icon glyphs for the terminal, loaded privately at run time.
+NERDFONT RCDATA "../../assets/fonts/SymbolsNerdFontMono-Regular.ttf"

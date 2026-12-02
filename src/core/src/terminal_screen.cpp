@@ -1,0 +1,786 @@
+#include "qc/terminal_screen.hpp"
+
+#include <algorithm>
+#include <array>
+#include <charconv>
+#include <utility>
+
+namespace qc::term {
+namespace {
+
+struct Range {
+    char32_t lo, hi;
+};
+
+constexpr Range kZeroWidth[] = {
+    {0x0300, 0x036F}, {0x0483, 0x0489}, {0x0591, 0x05BD}, {0x05BF, 0x05BF}, {0x05C1, 0x05C2}, {0x05C4, 0x05C5},
+    {0x0610, 0x061A}, {0x064B, 0x065F}, {0x0670, 0x0670}, {0x06D6, 0x06DC}, {0x06DF, 0x06E4}, {0x0E31, 0x0E31},
+    {0x0E34, 0x0E3A}, {0x0E47, 0x0E4E}, {0x1AB0, 0x1AFF}, {0x1DC0, 0x1DFF}, {0x200B, 0x200F}, {0x202A, 0x202E},
+    {0x2060, 0x2064}, {0x20D0, 0x20FF}, {0xFE00, 0xFE0F}, {0xFE20, 0xFE2F}, {0xFEFF, 0xFEFF}, {0x1F3FB, 0x1F3FF},
+    {0xE0000, 0xE007F}, {0xE0100, 0xE01EF},
+};
+
+constexpr Range kWide[] = {
+    {0x1100, 0x115F},   {0x231A, 0x231B},   {0x2329, 0x232A},   {0x23E9, 0x23EC},   {0x23F0, 0x23F0},
+    {0x23F3, 0x23F3},   {0x25FD, 0x25FE},   {0x2614, 0x2615},   {0x2648, 0x2653},   {0x267F, 0x267F},
+    {0x2693, 0x2693},   {0x26A1, 0x26A1},   {0x26AA, 0x26AB},   {0x26BD, 0x26BE},   {0x26C4, 0x26C5},
+    {0x26CE, 0x26CE},   {0x26D4, 0x26D4},   {0x26EA, 0x26EA},   {0x26F2, 0x26F3},   {0x26F5, 0x26F5},
+    {0x26FA, 0x26FA},   {0x26FD, 0x26FD},   {0x2705, 0x2705},   {0x270A, 0x270B},   {0x2728, 0x2728},
+    {0x274C, 0x274C},   {0x274E, 0x274E},   {0x2753, 0x2755},   {0x2757, 0x2757},   {0x2795, 0x2797},
+    {0x27B0, 0x27B0},   {0x27BF, 0x27BF},   {0x2B1B, 0x2B1C},   {0x2B50, 0x2B50},   {0x2B55, 0x2B55},
+    {0x2E80, 0x303E},   {0x3041, 0x33FF},   {0x3400, 0x4DBF},   {0x4E00, 0x9FFF},   {0xA000, 0xA4CF},
+    {0xA960, 0xA97F},   {0xAC00, 0xD7A3},   {0xF900, 0xFAFF},   {0xFE10, 0xFE19},   {0xFE30, 0xFE6F},
+    {0xFF00, 0xFF60},   {0xFFE0, 0xFFE6},   {0x16FE0, 0x16FE4}, {0x17000, 0x18AFF}, {0x1B000, 0x1B2FF},
+    {0x1F004, 0x1F004}, {0x1F0CF, 0x1F0CF}, {0x1F18E, 0x1F18E}, {0x1F191, 0x1F19A}, {0x1F200, 0x1F2FF},
+    {0x1F300, 0x1F64F}, {0x1F680, 0x1F6FF}, {0x1F7E0, 0x1F7EB}, {0x1F90C, 0x1F9FF}, {0x1FA70, 0x1FAFF},
+    {0x20000, 0x2FFFD}, {0x30000, 0x3FFFD},
+};
+
+template <std::size_t N>
+bool in(const Range (&table)[N], char32_t c) {
+    const auto it = std::upper_bound(std::begin(table), std::end(table), c, [](char32_t v, const Range& r) { return v < r.lo; });
+    return it != std::begin(table) && c <= std::prev(it)->hi;
+}
+
+// DEC special graphics (ESC ( 0): what line-drawing programs send for borders.
+char32_t line_drawing(char32_t c) {
+    static constexpr std::array<char32_t, 31> map{
+        U'◆', U'▒', U'␉', U'␌', U'␍', U'␊', U'°', U'±',  // ` a b c d e f g
+        U'␤', U'␋', U'┘', U'┐', U'┌', U'└', U'┼', U'⎺',  // h i j k l m n o
+        U'⎻', U'─', U'⎼', U'⎽', U'├', U'┤', U'┴', U'┬',  // p q r s t u v w
+        U'│', U'≤', U'≥', U'π', U'≠', U'£', U'·'};            // x y z { | } ~
+    return c >= 0x60 && c <= 0x7E ? map[c - 0x60] : c;
+}
+
+void append_utf8(std::string& out, char32_t cp) {
+    if (cp < 0x80) {
+        out += static_cast<char>(cp);
+    } else if (cp < 0x800) {
+        out += static_cast<char>(0xC0 | (cp >> 6));
+        out += static_cast<char>(0x80 | (cp & 0x3F));
+    } else if (cp < 0x10000) {
+        out += static_cast<char>(0xE0 | (cp >> 12));
+        out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+        out += static_cast<char>(0x80 | (cp & 0x3F));
+    } else {
+        out += static_cast<char>(0xF0 | (cp >> 18));
+        out += static_cast<char>(0x80 | ((cp >> 12) & 0x3F));
+        out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+        out += static_cast<char>(0x80 | (cp & 0x3F));
+    }
+}
+
+std::vector<int> split_params(std::string_view s) {
+    std::vector<int> out;
+    int cur = -1;  // -1: empty (default)
+    for (const char c : s) {
+        if (c >= '0' && c <= '9') {
+            cur = (cur < 0 ? 0 : cur) * 10 + (c - '0');
+            if (cur > 65535) { cur = 65535; }
+        } else if (c == ';' || c == ':') {
+            out.push_back(cur);
+            cur = -1;
+        }
+    }
+    out.push_back(cur);
+    return out;
+}
+
+}  // namespace
+
+int char_width(char32_t c) {
+    if (c < 0x20 || (c >= 0x7F && c < 0xA0)) { return 0; }
+    if (c < 0x300) { return 1; }
+    if (in(kZeroWidth, c)) { return 0; }
+    return in(kWide, c) ? 2 : 1;
+}
+
+Screen::Screen(int cols, int rows, std::size_t scrollbackLimit)
+    : cols_(std::max(cols, 1)), rows_(std::max(rows, 1)), limit_(scrollbackLimit) {
+    rows_v_.assign(static_cast<std::size_t>(rows_), blank_row());
+    altRows_ = rows_v_;
+    bottom_ = rows_ - 1;
+}
+
+Cell Screen::blank_cell() const {
+    Cell c;
+    c.attr.bg = attr_.bg;  // erased cells take the current background (xterm "bce")
+    return c;
+}
+
+Row Screen::blank_row() const {
+    Row r;
+    r.cells.assign(static_cast<std::size_t>(cols_), blank_cell());
+    return r;
+}
+
+const Row& Screen::line(std::uint64_t number) const {
+    const auto i = static_cast<std::size_t>(number - dropped_);
+    return i < scrollback_.size() ? scrollback_[i] : screen()[i - scrollback_.size()];
+}
+
+std::string Screen::take_replies() { return std::exchange(replies_, {}); }
+
+// ---- input ------------------------------------------------------------------------------------
+
+void Screen::feed(std::string_view bytes) {
+    for (const char ch : bytes) {
+        const auto b = static_cast<unsigned char>(ch);
+        switch (state_) {
+        case State::Ground:
+            if (utf8Left_ > 0) {
+                if ((b & 0xC0) == 0x80) {
+                    utf8_ = (utf8_ << 6) | (b & 0x3F);
+                    if (--utf8Left_ == 0) { put(utf8_); }
+                    continue;
+                }
+                utf8Left_ = 0;
+                put(U'�');  // a broken sequence; this byte starts something new
+            }
+            if (b == 0x1B) {
+                state_ = State::Escape;
+                intermediates_.clear();
+            } else if (b < 0x20 || b == 0x7F) {
+                control(ch);
+            } else if (b < 0x80) {
+                put(b);
+            } else if ((b & 0xE0) == 0xC0) {
+                utf8_ = b & 0x1F;
+                utf8Left_ = 1;
+            } else if ((b & 0xF0) == 0xE0) {
+                utf8_ = b & 0x0F;
+                utf8Left_ = 2;
+            } else if ((b & 0xF8) == 0xF0) {
+                utf8_ = b & 0x07;
+                utf8Left_ = 3;
+            } else {
+                put(U'�');
+            }
+            break;
+        case State::Escape:
+            if (b == '[') {
+                state_ = State::Csi;
+                params_.clear();
+                intermediates_.clear();
+            } else if (b == ']') {
+                state_ = State::Osc;
+                osc_.clear();
+            } else if (b == 'P' || b == '_' || b == '^' || b == 'X') {
+                state_ = State::Dcs;  // device control and other strings: read and ignored
+            } else if (b >= 0x20 && b <= 0x2F) {
+                intermediates_ += ch;
+                state_ = State::EscapeIntermediate;
+            } else if (b < 0x20) {
+                control(ch);
+            } else {
+                state_ = State::Ground;
+                escape(ch);
+            }
+            break;
+        case State::EscapeIntermediate:
+            if (b >= 0x20 && b <= 0x2F) {
+                intermediates_ += ch;
+            } else if (b >= 0x30) {
+                state_ = State::Ground;
+                escape(ch);
+            } else {
+                control(ch);
+            }
+            break;
+        case State::Csi:
+            if (b >= 0x40 && b <= 0x7E) {
+                state_ = State::Ground;
+                csi(ch);
+            } else if (b >= 0x30 && b <= 0x3F) {
+                params_ += ch;
+            } else if (b >= 0x20 && b <= 0x2F) {
+                intermediates_ += ch;
+            } else if (b == 0x1B) {
+                state_ = State::Escape;
+            } else if (b < 0x20) {
+                control(ch);
+            }
+            break;
+        case State::Osc:
+            if (b == 0x07) {
+                state_ = State::Ground;
+                osc();
+            } else if (b == 0x1B) {
+                state_ = State::OscEscape;
+            } else if (osc_.size() < 4096) {
+                osc_ += ch;
+            }
+            break;
+        case State::OscEscape:
+            state_ = State::Ground;
+            osc();
+            if (b != '\\') { feed(std::string_view(&ch, 1)); }
+            break;
+        case State::Dcs:
+            if (b == 0x1B) { state_ = State::DcsEscape; }
+            else if (b == 0x07) { state_ = State::Ground; }
+            break;
+        case State::DcsEscape:
+            state_ = b == '\\' ? State::Ground : State::Dcs;
+            break;
+        }
+    }
+}
+
+// ---- printing ---------------------------------------------------------------------------------
+
+void Screen::put(char32_t c) {
+    if (lineDrawing_) { c = line_drawing(c); }
+    const int w = char_width(c);
+    if (w == 0) { return; }  // combining marks are not drawn on their own
+    auto& rows = screen();
+    if (pendingWrap_ && autowrap_) {
+        rows[static_cast<std::size_t>(cy_)].wrapped = true;
+        newline();
+        cx_ = 0;
+    }
+    pendingWrap_ = false;
+    if (w == 2 && cx_ == cols_ - 1) {  // a wide character does not fit: it goes to the next row
+        if (!autowrap_) { return; }
+        rows[static_cast<std::size_t>(cy_)].cells[static_cast<std::size_t>(cx_)] = blank_cell();
+        rows[static_cast<std::size_t>(cy_)].wrapped = true;
+        newline();
+        cx_ = 0;
+    }
+    if (insert_) { insert_cells(w); }
+    auto& row = screen()[static_cast<std::size_t>(cy_)].cells;
+    // Overwriting half of a wide character blanks its other half.
+    const auto clear_partner = [&](int x) {
+        if (x < 0 || x >= cols_) { return; }
+        auto& cell = row[static_cast<std::size_t>(x)];
+        if (cell.width == 0 && x > 0) { row[static_cast<std::size_t>(x - 1)] = blank_cell(); }
+        if (cell.width == 2 && x + 1 < cols_) { row[static_cast<std::size_t>(x + 1)] = blank_cell(); }
+    };
+    clear_partner(cx_);
+    if (w == 2) { clear_partner(cx_ + 1); }
+    row[static_cast<std::size_t>(cx_)] = Cell{c, static_cast<std::uint8_t>(w), attr_};
+    if (w == 2) { row[static_cast<std::size_t>(cx_ + 1)] = Cell{U' ', 0, attr_}; }
+    cx_ += w;
+    if (cx_ >= cols_) {  // deferred wrap: the cursor waits on the last column
+        cx_ = cols_ - 1;
+        pendingWrap_ = true;
+    }
+    touch();
+}
+
+void Screen::control(char c) {
+    switch (c) {
+    case '\a': break;
+    case '\b':
+        if (cx_ > 0) { --cx_; }
+        pendingWrap_ = false;
+        break;
+    case '\t': {
+        int x = (cx_ / 8 + 1) * 8;
+        cx_ = std::min(x, cols_ - 1);
+        pendingWrap_ = false;
+        break;
+    }
+    case '\n': case '\v': case '\f':
+        newline();
+        break;
+    case '\r':
+        cx_ = 0;
+        pendingWrap_ = false;
+        break;
+    case 0x0E: lineDrawing_ = true; break;   // SO: G1 (treated as line drawing)
+    case 0x0F: lineDrawing_ = false; break;  // SI
+    default: break;
+    }
+    touch();
+}
+
+void Screen::newline() {
+    pendingWrap_ = false;
+    if (cy_ == bottom_) {
+        scroll_up(1);
+    } else if (cy_ < rows_ - 1) {
+        ++cy_;
+    }
+}
+
+void Screen::scroll_up(int n) {
+    auto& rows = screen();
+    n = std::clamp(n, 0, bottom_ - top_ + 1);
+    for (int i = 0; i < n; ++i) {
+        auto gone = std::move(rows[static_cast<std::size_t>(top_)]);
+        rows.erase(rows.begin() + top_);
+        rows.insert(rows.begin() + bottom_, blank_row());
+        if (top_ == 0 && !alt_ && limit_ > 0) {  // lines leaving the top of the main screen are kept
+            scrollback_.push_back(std::move(gone));
+            if (scrollback_.size() > limit_) {
+                scrollback_.pop_front();
+                ++dropped_;
+            }
+        }
+    }
+    touch();
+}
+
+void Screen::scroll_down(int n) {
+    auto& rows = screen();
+    n = std::clamp(n, 0, bottom_ - top_ + 1);
+    for (int i = 0; i < n; ++i) {
+        rows.erase(rows.begin() + bottom_);
+        rows.insert(rows.begin() + top_, blank_row());
+    }
+    touch();
+}
+
+void Screen::erase_cells(int y, int from, int to) {
+    auto& row = screen()[static_cast<std::size_t>(y)];
+    from = std::max(from, 0);
+    to = std::min(to, cols_ - 1);
+    for (int x = from; x <= to; ++x) { row.cells[static_cast<std::size_t>(x)] = blank_cell(); }
+    // Do not leave half of a wide character behind.
+    if (from > 0 && row.cells[static_cast<std::size_t>(from - 1)].width == 2) { row.cells[static_cast<std::size_t>(from - 1)] = blank_cell(); }
+    if (to + 1 < cols_ && row.cells[static_cast<std::size_t>(to + 1)].width == 0) { row.cells[static_cast<std::size_t>(to + 1)] = blank_cell(); }
+    if (to == cols_ - 1) { row.wrapped = false; }
+    touch();
+}
+
+void Screen::erase_line(int how) {
+    if (how == 0) { erase_cells(cy_, cx_, cols_ - 1); }
+    else if (how == 1) { erase_cells(cy_, 0, cx_); }
+    else { erase_cells(cy_, 0, cols_ - 1); }
+    pendingWrap_ = false;
+}
+
+void Screen::erase_display(int how) {
+    if (how == 0) {
+        erase_cells(cy_, cx_, cols_ - 1);
+        for (int y = cy_ + 1; y < rows_; ++y) { erase_cells(y, 0, cols_ - 1); }
+    } else if (how == 1) {
+        for (int y = 0; y < cy_; ++y) { erase_cells(y, 0, cols_ - 1); }
+        erase_cells(cy_, 0, cx_);
+    } else if (how == 2) {
+        for (int y = 0; y < rows_; ++y) { erase_cells(y, 0, cols_ - 1); }
+    } else if (how == 3 && !alt_) {
+        dropped_ += scrollback_.size();
+        scrollback_.clear();  // "clear" also forgets the scrollback
+        touch();
+    }
+    pendingWrap_ = false;
+}
+
+void Screen::insert_lines(int n) {
+    if (cy_ < top_ || cy_ > bottom_) { return; }
+    const int saveTop = top_;
+    top_ = cy_;
+    scroll_down(n);
+    top_ = saveTop;
+    cx_ = 0;
+    pendingWrap_ = false;
+}
+
+void Screen::delete_lines(int n) {
+    if (cy_ < top_ || cy_ > bottom_) { return; }
+    const int saveTop = top_;
+    top_ = cy_;
+    auto& rows = screen();
+    n = std::clamp(n, 0, bottom_ - top_ + 1);
+    for (int i = 0; i < n; ++i) {  // like scroll_up, but nothing goes to the scrollback
+        rows.erase(rows.begin() + top_);
+        rows.insert(rows.begin() + bottom_, blank_row());
+    }
+    top_ = saveTop;
+    cx_ = 0;
+    pendingWrap_ = false;
+    touch();
+}
+
+void Screen::insert_cells(int n) {
+    auto& cells = screen()[static_cast<std::size_t>(cy_)].cells;
+    n = std::clamp(n, 0, cols_ - cx_);
+    cells.insert(cells.begin() + cx_, static_cast<std::size_t>(n), blank_cell());
+    cells.resize(static_cast<std::size_t>(cols_));
+    if (cells.back().width == 2) { cells.back() = blank_cell(); }
+    touch();
+}
+
+void Screen::delete_cells(int n) {
+    auto& cells = screen()[static_cast<std::size_t>(cy_)].cells;
+    n = std::clamp(n, 0, cols_ - cx_);
+    cells.erase(cells.begin() + cx_, cells.begin() + cx_ + n);
+    cells.resize(static_cast<std::size_t>(cols_), blank_cell());
+    if (cells[static_cast<std::size_t>(cx_)].width == 0) { cells[static_cast<std::size_t>(cx_)] = blank_cell(); }
+    pendingWrap_ = false;
+    touch();
+}
+
+void Screen::move_to(int x, int y) {
+    const int minY = originMode_ ? top_ : 0;
+    const int maxY = originMode_ ? bottom_ : rows_ - 1;
+    cx_ = std::clamp(x, 0, cols_ - 1);
+    cy_ = std::clamp(y + (originMode_ ? top_ : 0), minY, maxY);
+    pendingWrap_ = false;
+    touch();
+}
+
+void Screen::save_cursor() {
+    auto& s = alt_ ? altSaved_ : saved_;
+    s = {cx_, cy_, attr_, pendingWrap_, lineDrawing_, originMode_};
+}
+
+void Screen::restore_cursor() {
+    const auto& s = alt_ ? altSaved_ : saved_;
+    cx_ = std::min(s.x, cols_ - 1);
+    cy_ = std::min(s.y, rows_ - 1);
+    attr_ = s.attr;
+    pendingWrap_ = s.pendingWrap;
+    lineDrawing_ = s.lineDrawing;
+    originMode_ = s.originMode;
+    touch();
+}
+
+void Screen::reset() {
+    attr_ = {};
+    alt_ = false;
+    rows_v_.assign(static_cast<std::size_t>(rows_), blank_row());
+    altRows_ = rows_v_;
+    cx_ = cy_ = 0;
+    top_ = 0;
+    bottom_ = rows_ - 1;
+    pendingWrap_ = insert_ = originMode_ = lineDrawing_ = appCursor_ = bracketedPaste_ = false;
+    autowrap_ = cursorVisible_ = true;
+    touch();
+}
+
+// ---- escape sequences -------------------------------------------------------------------------
+
+int Screen::param(std::size_t i, int fallback) const {
+    const auto p = split_params(params_);
+    return i < p.size() && p[i] > 0 ? p[i] : fallback;
+}
+
+void Screen::escape(char final) {
+    if (!intermediates_.empty()) {
+        if (intermediates_ == "(") { lineDrawing_ = final == '0'; }  // G0 character set
+        else if (intermediates_ == "#" && final == '8') {  // DECALN: screen of E's (alignment test)
+            for (auto& r : screen()) { for (auto& c : r.cells) { c = Cell{U'E', 1, {}}; } }
+            touch();
+        }
+        return;
+    }
+    switch (final) {
+    case '7': save_cursor(); break;
+    case '8': restore_cursor(); break;
+    case 'D': newline(); break;  // IND
+    case 'E': newline(); cx_ = 0; break;  // NEL
+    case 'M':  // RI: up, scrolling down at the top of the region
+        if (cy_ == top_) { scroll_down(1); } else if (cy_ > 0) { --cy_; }
+        pendingWrap_ = false;
+        break;
+    case 'c': reset(); break;
+    default: break;  // = > (keypad modes) and others: nothing to do
+    }
+    touch();
+}
+
+void Screen::csi(char final) {
+    const bool priv = !params_.empty() && (params_[0] == '?' || params_[0] == '>' || params_[0] == '<' || params_[0] == '=');
+    const char lead = priv ? params_[0] : '\0';
+    if (priv) { params_.erase(0, 1); }
+    if (!intermediates_.empty()) { return; }  // DECSCUSR (cursor style) and the like: ignored
+    switch (final) {
+    case 'A': move_to(cx_, cy_ - param(0, 1) - (originMode_ ? top_ : 0)); break;
+    case 'B': case 'e': move_to(cx_, cy_ + param(0, 1) - (originMode_ ? top_ : 0)); break;
+    case 'C': case 'a': move_to(cx_ + param(0, 1), cy_ - (originMode_ ? top_ : 0)); break;
+    case 'D': move_to(cx_ - param(0, 1), cy_ - (originMode_ ? top_ : 0)); break;
+    case 'E': move_to(0, cy_ + param(0, 1) - (originMode_ ? top_ : 0)); break;
+    case 'F': move_to(0, cy_ - param(0, 1) - (originMode_ ? top_ : 0)); break;
+    case 'G': case '`': move_to(param(0, 1) - 1, cy_ - (originMode_ ? top_ : 0)); break;
+    case 'd': move_to(cx_, param(0, 1) - 1); break;
+    case 'H': case 'f': move_to(param(1, 1) - 1, param(0, 1) - 1); break;
+    case 'J': erase_display(param(0, 0)); break;
+    case 'K': erase_line(param(0, 0)); break;
+    case 'X': erase_cells(cy_, cx_, cx_ + param(0, 1) - 1); break;
+    case '@': insert_cells(param(0, 1)); break;
+    case 'P': delete_cells(param(0, 1)); break;
+    case 'L': insert_lines(param(0, 1)); break;
+    case 'M': delete_lines(param(0, 1)); break;
+    case 'S': scroll_up(param(0, 1)); break;
+    case 'T': if (lead == '\0') { scroll_down(param(0, 1)); } break;
+    case 'b': break;  // REP: repeat the previous character (rare; not kept)
+    case 'm': if (lead == '\0') { sgr(); } break;
+    case 'h': set_mode(true, lead == '?'); break;
+    case 'l': set_mode(false, lead == '?'); break;
+    case 'r':
+        if (lead == '\0') {
+            const int t = param(0, 1) - 1, b = param(1, rows_) - 1;
+            if (t < b && b < rows_) {
+                top_ = t;
+                bottom_ = b;
+                move_to(0, 0);
+            }
+        }
+        break;
+    case 's': if (lead == '\0') { save_cursor(); } break;
+    case 'u': if (lead == '\0') { restore_cursor(); } break;
+    case 'n':
+        if (lead == '\0' && param(0, 0) == 6) {  // cursor position report
+            replies_ += "\x1b[" + std::to_string(cy_ + 1) + ";" + std::to_string(cx_ + 1) + "R";
+        } else if (lead == '\0' && param(0, 0) == 5) {
+            replies_ += "\x1b[0n";  // status: OK
+        }
+        break;
+    case 'c':
+        if (lead == '\0' && param(0, 0) == 0) { replies_ += "\x1b[?1;2c"; }   // primary device attributes: VT100 with AVO
+        else if (lead == '>') { replies_ += "\x1b[>0;10;1c"; }                // secondary
+        break;
+    default: break;
+    }
+}
+
+void Screen::set_mode(bool on, bool priv) {
+    for (const int m : split_params(params_)) {
+        if (!priv) {
+            if (m == 4) { insert_ = on; }  // IRM; the other ANSI modes are not used by programs today
+            continue;
+        }
+        switch (m) {
+        case 1: appCursor_ = on; break;
+        case 6: originMode_ = on; move_to(0, 0); break;
+        case 7: autowrap_ = on; if (!on) { pendingWrap_ = false; } break;
+        case 25: cursorVisible_ = on; break;
+        case 2004: bracketedPaste_ = on; break;
+        case 47: case 1047: case 1049:
+            if (on != alt_) {
+                if (m == 1049 && on) { save_cursor(); }
+                alt_ = on;
+                if (on) {
+                    altRows_.assign(static_cast<std::size_t>(rows_), blank_row());
+                } else if (m == 1049) {
+                    restore_cursor();
+                }
+                top_ = 0;
+                bottom_ = rows_ - 1;
+            }
+            break;
+        default: break;  // mouse reporting and others: accepted and ignored
+        }
+    }
+    touch();
+}
+
+void Screen::sgr() {
+    const auto p = split_params(params_);
+    for (std::size_t i = 0; i < p.size(); ++i) {
+        const int v = p[i] < 0 ? 0 : p[i];
+        const auto extended = [&](Color& target) {  // 38;5;n  38;2;r;g;b  (also with ':')
+            if (i + 1 < p.size() && p[i + 1] == 5 && i + 2 < p.size()) {
+                target = Color::indexed(static_cast<std::uint8_t>(std::clamp(p[i + 2], 0, 255)));
+                i += 2;
+            } else if (i + 1 < p.size() && p[i + 1] == 2) {
+                // "38:2::r:g:b" has an empty colour-space field: skip it when four values follow.
+                std::size_t at = i + 2;
+                if (at + 3 < p.size() && p[at] < 0) { ++at; }
+                if (at + 2 < p.size()) {
+                    const auto c = [&](std::size_t k) { return static_cast<std::uint8_t>(std::clamp(p[k], 0, 255)); };
+                    target = Color::rgb(c(at), c(at + 1), c(at + 2));
+                    i = at + 2;
+                }
+            }
+        };
+        switch (v) {
+        case 0: attr_ = {}; break;
+        case 1: attr_.bold = true; break;
+        case 2: attr_.faint = true; break;
+        case 3: attr_.italic = true; break;
+        case 4: attr_.underline = true; break;
+        case 7: attr_.inverse = true; break;
+        case 8: attr_.hidden = true; break;
+        case 9: attr_.strike = true; break;
+        case 21: attr_.underline = true; break;
+        case 22: attr_.bold = attr_.faint = false; break;
+        case 23: attr_.italic = false; break;
+        case 24: attr_.underline = false; break;
+        case 27: attr_.inverse = false; break;
+        case 28: attr_.hidden = false; break;
+        case 29: attr_.strike = false; break;
+        case 38: extended(attr_.fg); break;
+        case 39: attr_.fg = {}; break;
+        case 48: extended(attr_.bg); break;
+        case 49: attr_.bg = {}; break;
+        default:
+            if (v >= 30 && v <= 37) { attr_.fg = Color::indexed(static_cast<std::uint8_t>(v - 30)); }
+            else if (v >= 40 && v <= 47) { attr_.bg = Color::indexed(static_cast<std::uint8_t>(v - 40)); }
+            else if (v >= 90 && v <= 97) { attr_.fg = Color::indexed(static_cast<std::uint8_t>(v - 90 + 8)); }
+            else if (v >= 100 && v <= 107) { attr_.bg = Color::indexed(static_cast<std::uint8_t>(v - 100 + 8)); }
+            break;
+        }
+    }
+}
+
+void Screen::osc() {
+    const auto semi = osc_.find(';');
+    const auto code = osc_.substr(0, semi);
+    if ((code == "0" || code == "2") && semi != std::string::npos) {
+        title_ = osc_.substr(semi + 1);
+        touch();
+    }
+}
+
+// ---- size -------------------------------------------------------------------------------------
+
+void Screen::resize(int cols, int rows) {
+    cols = std::max(cols, 1);
+    rows = std::max(rows, 1);
+    if (cols == cols_ && rows == rows_) { return; }
+    const auto blank = [cols] {
+        Row r;
+        r.cells.assign(static_cast<std::size_t>(cols), Cell{});
+        return r;
+    };
+    const auto fit_width = [&](Row& r) {
+        r.cells.resize(static_cast<std::size_t>(cols), Cell{});
+        if (r.cells.back().width == 2) { r.cells.back() = Cell{}; }
+    };
+    for (auto& r : rows_v_) { fit_width(r); }
+    for (auto& r : altRows_) { fit_width(r); }
+    for (auto& r : scrollback_) {
+        if (static_cast<int>(r.cells.size()) > cols) { r.cells.resize(static_cast<std::size_t>(cols)); }
+    }
+    cols_ = cols;
+    // Fewer rows: lines above the cursor go away (into the scrollback on the main screen) so the
+    // cursor line stays visible; otherwise rows go from the bottom. More rows: the main screen
+    // takes lines back from the scrollback, the alternate screen gets blank rows.
+    const auto shrink = [&](std::vector<Row>& v, bool active, bool keep) {
+        while (static_cast<int>(v.size()) > rows) {
+            if (active && cy_ >= rows) {
+                if (keep) { scrollback_.push_back(std::move(v.front())); }
+                v.erase(v.begin());
+                --cy_;
+            } else {
+                v.pop_back();
+            }
+        }
+    };
+    shrink(rows_v_, !alt_, true);
+    shrink(altRows_, alt_, false);
+    while (static_cast<int>(rows_v_.size()) < rows) {
+        if (!alt_ && !scrollback_.empty()) {
+            Row back = std::move(scrollback_.back());
+            scrollback_.pop_back();
+            back.cells.resize(static_cast<std::size_t>(cols), Cell{});
+            rows_v_.insert(rows_v_.begin(), std::move(back));
+            ++cy_;
+        } else {
+            rows_v_.push_back(blank());
+        }
+    }
+    while (static_cast<int>(altRows_.size()) < rows) { altRows_.push_back(blank()); }
+    while (scrollback_.size() > limit_) {
+        scrollback_.pop_front();
+        ++dropped_;
+    }
+    rows_ = rows;
+    top_ = 0;
+    bottom_ = rows_ - 1;
+    cx_ = std::min(cx_, cols_ - 1);
+    cy_ = std::clamp(cy_, 0, rows_ - 1);
+    saved_.x = std::min(saved_.x, cols_ - 1);
+    saved_.y = std::min(saved_.y, rows_ - 1);
+    altSaved_.x = std::min(altSaved_.x, cols_ - 1);
+    altSaved_.y = std::min(altSaved_.y, rows_ - 1);
+    pendingWrap_ = false;
+    touch();
+}
+
+// ---- text -------------------------------------------------------------------------------------
+
+std::string Screen::text(std::uint64_t a, int ca, std::uint64_t b, int cb) const {
+    std::string out;
+    const std::uint64_t last = dropped_ + line_count() - 1;
+    a = std::max(a, dropped_);
+    b = std::min(b, last);
+    for (std::uint64_t n = a; n <= b; ++n) {
+        const auto& row = line(n);
+        const int from = n == a ? ca : 0;
+        const int to = n == b ? cb : static_cast<int>(row.cells.size()) - 1;
+        std::string part;
+        for (int x = std::max(from, 0); x <= to && x < static_cast<int>(row.cells.size()); ++x) {
+            const auto& c = row.cells[static_cast<std::size_t>(x)];
+            if (c.width != 0) { append_utf8(part, c.ch); }
+        }
+        if (!(row.wrapped && n != b)) {
+            while (!part.empty() && part.back() == ' ') { part.pop_back(); }
+        }
+        out += part;
+        if (n != b && !row.wrapped) { out += '\n'; }
+    }
+    return out;
+}
+
+// ---- keyboard ---------------------------------------------------------------------------------
+
+std::string encode_key(std::string_view key, Mods m, bool appCursor) {
+    const int mod = 1 + (m.shift ? 1 : 0) + (m.alt ? 2 : 0) + (m.ctrl ? 4 : 0);
+    const auto csi_final = [&](char f) {
+        if (mod > 1) { return "\x1b[1;" + std::to_string(mod) + f; }
+        return std::string(appCursor ? "\x1bO" : "\x1b[") + f;
+    };
+    const auto tilde = [&](int n) {
+        return mod > 1 ? "\x1b[" + std::to_string(n) + ";" + std::to_string(mod) + "~" : "\x1b[" + std::to_string(n) + "~";
+    };
+    if (key == "Up") { return csi_final('A'); }
+    if (key == "Down") { return csi_final('B'); }
+    if (key == "Right") { return csi_final('C'); }
+    if (key == "Left") { return csi_final('D'); }
+    if (key == "Home") { return csi_final('H'); }
+    if (key == "End") { return csi_final('F'); }
+    if (key == "Insert") { return tilde(2); }
+    if (key == "Delete") { return tilde(3); }
+    if (key == "PageUp") { return tilde(5); }
+    if (key == "PageDown") { return tilde(6); }
+    if (key == "Backspace") { return m.ctrl ? std::string("\x08") : m.alt ? std::string("\x1b\x7f") : std::string("\x7f"); }
+    if (key == "Tab") { return m.shift ? std::string("\x1b[Z") : std::string("\t"); }
+    if (key == "Enter") { return m.alt ? std::string("\x1b\r") : std::string("\r"); }
+    if (key == "Escape") { return "\x1b"; }
+    if (key.size() >= 2 && key[0] == 'F') {
+        int n = 0;
+        std::from_chars(key.data() + 1, key.data() + key.size(), n);
+        static constexpr std::array<char, 4> pq{'P', 'Q', 'R', 'S'};
+        if (n >= 1 && n <= 4) {
+            return mod > 1 ? "\x1b[1;" + std::to_string(mod) + pq[static_cast<std::size_t>(n - 1)] : std::string("\x1bO") + pq[static_cast<std::size_t>(n - 1)];
+        }
+        static constexpr std::array<int, 8> codes{15, 17, 18, 19, 20, 21, 23, 24};  // F5..F12
+        if (n >= 5 && n <= 12) { return tilde(codes[static_cast<std::size_t>(n - 5)]); }
+    }
+    return {};
+}
+
+std::string encode_char(char32_t c, Mods m) {
+    std::string out;
+    if (m.ctrl && !m.alt) {
+        if (c >= U'a' && c <= U'z') { c -= 32; }
+        if (c >= U'@' && c <= U'_') { return std::string(1, static_cast<char>(c - U'@')); }  // ^@ .. ^_
+        if (c == U' ' || c == U'2') { return std::string(1, '\0'); }
+        if (c == U'/') { return "\x1f"; }
+        if (c == U'?') { return "\x7f"; }
+        return {};
+    }
+    if (m.alt) { out += '\x1b'; }  // Alt sends ESC first (meta)
+    if (m.alt && m.ctrl && c >= U'a' && c <= U'z') {
+        out += static_cast<char>(c - U'a' + 1);
+        return out;
+    }
+    append_utf8(out, c);
+    return out;
+}
+
+std::string encode_paste(std::string_view text, bool bracketed) {
+    std::string body;
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        if (text[i] == '\r' && i + 1 < text.size() && text[i + 1] == '\n') { continue; }
+        body += text[i] == '\n' ? '\r' : text[i];
+    }
+    return bracketed ? "\x1b[200~" + body + "\x1b[201~" : body;
+}
+
+}  // namespace qc::term
