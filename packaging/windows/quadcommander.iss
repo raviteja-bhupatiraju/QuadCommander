@@ -45,7 +45,7 @@ RestartApplications=yes
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
-Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 Name: "explorermenu"; Description: "Add ""Open in Quad Commander"" to the folder context menu"; GroupDescription: "Explorer integration:"
 Name: "portable"; Description: "Portable mode: keep settings in a data folder next to the program"; GroupDescription: "Settings:"; Flags: unchecked
 
