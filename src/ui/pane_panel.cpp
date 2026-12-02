@@ -371,6 +371,15 @@ PanePanel::PanePanel(wxWindow* parent, ViewContext& ctx, PaneHost& host, int ind
     auto* col = new wxBoxSizer(wxVERTICAL);
     col->Add(nav, 0, wxEXPAND | wxBOTTOM, FromDIP(3));
     body_->Initialize(tabs_);
+    // Dragging the divider above the terminal sets the size used from now on, here and in the saved session.
+    body_->Bind(wxEVT_SPLITTER_SASH_POS_CHANGED, [this](wxSplitterEvent& e) {
+        e.Skip();
+        if (!body_->IsSplit() || !terminalShown_) { return; }
+        const wxSize client = body_->GetClientSize();
+        const int along = ctx_.terminalOnRight ? client.x : client.y;
+        terminalSizeDip_ = ToDIP(std::max(0, along - e.GetSashPosition() - body_->GetSashSize()));
+        if (terminalSizeDip_ > 0) { host_.terminal_resized(terminalSizeDip_); }
+    });
     col->Add(body_, 1, wxEXPAND);
     col->Add(status_, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(3));
     auto* outer = new wxBoxSizer(wxVERTICAL);
@@ -435,6 +444,10 @@ PanePanel::PanePanel(wxWindow* parent, ViewContext& ctx, PaneHost& host, int ind
         host_.pane_changed();
     });
     Bind(wxEVT_LEFT_DOWN, [this](wxMouseEvent& e) { host_.pane_activated(this); e.Skip(); });
+    Bind(wxEVT_SIZE, [this](wxSizeEvent& e) {
+        e.Skip();
+        if (!pendingDock_.empty()) { CallAfter([this] { apply_pending_dock(); }); }  // the pane just got (more of) its size
+    });
     SetBackgroundStyle(wxBG_STYLE_PAINT);
     Bind(wxEVT_PAINT, [this](wxPaintEvent&) {
         perf::Scope perfScope("pane.paint");
@@ -593,6 +606,7 @@ void PanePanel::show_terminals(bool show, bool evenIfEmpty) {
     } else if (!show && body_->IsSplit()) {
         const wxSize sz = termHost_->GetSize();
         terminalSizeDip_ = ToDIP(ctx_.terminalOnRight ? sz.x : sz.y);  // kept for next time
+        host_.terminal_resized(terminalSizeDip_);
         body_->Unsplit(termHost_);
     }
     terminalShown_ = show;
@@ -772,6 +786,7 @@ char dock_letter(int auiDirection) {
 
 void PanePanel::restore(const PaneState& s, std::function<std::string(const fs::path&)>) {
     restoring_ = true;
+    pendingDock_.clear();
     while (tabs_->GetPageCount() > 0) {
         drop_terminals(tabs_->GetPage(0));
         tabs_->DeletePage(0);
@@ -780,20 +795,9 @@ void PanePanel::restore(const PaneState& s, std::function<std::string(const fs::
     if (tabsToOpen.empty()) {
         tabsToOpen.emplace_back();
     }
-    // Tabs docked side by side were saved strip by strip: a new page joins the active strip, so each
-    // further strip is made by splitting its first page off, then selecting it.
-    const auto strips = parse_dock(s.dock, static_cast<int>(tabsToOpen.size()));
-    std::size_t strip = 0, inStrip = 0;
     for (const auto& ts : tabsToOpen) {
         auto* page = make_page(ts);
         tabs_->AddPage(page, wx_from_utf8(qc::to_utf8(ts.path.filename())), false);
-        if (!strips.empty()) {
-            if (inStrip == 0 && strip > 0) {
-                tabs_->Split(static_cast<std::size_t>(tabs_->GetPageIndex(page)), wx_direction(strips[strip].first));
-                tabs_->SetSelection(static_cast<std::size_t>(tabs_->GetPageIndex(page)));
-            }
-            if (++inStrip == static_cast<std::size_t>(strips[strip].second)) { ++strip; inStrip = 0; }
-        }
         const int idx = tabs_->GetPageIndex(page);
         if (ts.mode != ViewMode::Details) {
             tabs_->SetSelection(static_cast<std::size_t>(idx));
@@ -807,10 +811,45 @@ void PanePanel::restore(const PaneState& s, std::function<std::string(const fs::
         update_title(page);
     }
     attach_tab_strips();
+    if (!parse_dock(s.dock, tab_count()).empty()) { pendingDock_ = s.dock; }  // tabs are in strip order already
     restoring_ = false;
     tabs_->SetSelection(static_cast<std::size_t>(std::clamp(s.activeTab, 0, tab_count() - 1)));
     sync_chrome();
-    CallAfter([this] { sync_terminals(); });  // once the pane has its size: a terminal needs it to start
+    CallAfter([this] {  // once the pane has its size: a terminal needs it to start, and so do the strips
+        apply_pending_dock();
+        sync_terminals();
+    });
+}
+
+void PanePanel::apply_pending_dock() {
+    if (pendingDock_.empty()) { return; }
+    const wxSize size = tabs_->GetClientSize();
+    if (size.x < 120 || size.y < 80 || !tabs_->IsShownOnScreen()) { return; }  // not laid out yet: the size event retries
+    const auto strips = parse_dock(pendingDock_, tab_count());
+    pendingDock_.clear();
+    if (strips.empty()) { return; }
+    // Everything sits in one strip, in saved order. The pages of the later strips are taken out and put
+    // back one strip at a time: a new page joins the active strip, so each further strip is made by
+    // splitting its first page off and selecting it.
+    wxWindow* const current = tabs_->GetCurrentPage();
+    std::vector<wxWindow*> later;
+    for (std::size_t i = static_cast<std::size_t>(strips[0].second); i < tabs_->GetPageCount(); ++i) { later.push_back(tabs_->GetPage(i)); }
+    restoring_ = true;
+    for (auto* page : later) { tabs_->RemovePage(static_cast<std::size_t>(tabs_->GetPageIndex(page))); }
+    std::size_t strip = 1, inStrip = 0;
+    for (auto* page : later) {
+        tabs_->AddPage(page, "", false);
+        if (inStrip == 0) {
+            tabs_->Split(static_cast<std::size_t>(tabs_->GetPageIndex(page)), wx_direction(strips[strip].first));
+            tabs_->SetSelection(static_cast<std::size_t>(tabs_->GetPageIndex(page)));
+        }
+        if (auto* p = dynamic_cast<TabPage*>(page)) { update_title(p); }
+        if (++inStrip == static_cast<std::size_t>(strips[strip].second)) { ++strip; inStrip = 0; }
+    }
+    if (current) { tabs_->SetSelection(static_cast<std::size_t>(tabs_->GetPageIndex(current))); }
+    restoring_ = false;
+    attach_tab_strips();
+    tabs_->Layout();
 }
 
 TabState PanePanel::tab_state(const TabPage* page) const {
@@ -837,6 +876,16 @@ TabState PanePanel::tab_state(const TabPage* page) const {
 
 PaneState PanePanel::state() const {
     PaneState s;
+    if (!pendingDock_.empty()) {  // not rebuilt yet: the tabs are already in the saved strip order
+        for (int i = 0; i < tab_count(); ++i) {
+            if (const auto* p = page_at(i)) {
+                s.tabs.push_back(tab_state(p));
+                if (p == current_page()) { s.activeTab = static_cast<int>(s.tabs.size()) - 1; }
+            }
+        }
+        s.dock = pendingDock_;
+        return s;
+    }
     // Tabs are listed strip by strip, so a pane whose tabs are docked side by side can be rebuilt.
     struct Strip {
         wxAuiTabCtrl* ctrl;

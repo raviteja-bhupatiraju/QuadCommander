@@ -342,14 +342,15 @@ private:
             const auto saved = pane.state();
             check(saved.dock == "c1,r1" && saved.tabs.size() == 2, "the saved pane records the two strips");
             pane.restore(saved);
-            wxYield();
+            for (int i = 0; i < 10; ++i) { wxYield(); wxMilliSleep(5); }
+            check(!pane.dock_pending(), "the strips are rebuilt as soon as the pane has its size");
             const auto again = pane.state();
             check(pane.tab_count() == 2 && again.dock == saved.dock, "restoring brings the docked tabs back side by side");
             pane.open_tab(root / "d", true);  // joins the active strip
             wxYield();
             const auto three = pane.state();
             pane.restore(three);
-            wxYield();
+            for (int i = 0; i < 10; ++i) { wxYield(); wxMilliSleep(5); }
             check(pane.state().dock == three.dock && pane.tab_count() == 3, "a strip with two tabs round-trips too");
             while (pane.tab_count() > 1) { pane.close_tab(pane.tab_count() - 1); }
         }
@@ -398,6 +399,10 @@ private:
         const auto session = frame_.capture_session();
         const auto reparsed = load_layout(save_layout(session));
         check(!reparsed.usedDefaults && reparsed.session == session, "session text round trip");
+
+        // --- a terminal size the user sets is what the saved session records
+        frame_.terminal_resized(333);
+        check(frame_.capture_session().panels.terminalHeight == 333, "the terminal size a pane reports is saved with the session");
 
         // --- what a pane keeps beyond folders: docked strips, terminals, icon size (frame level)
         {

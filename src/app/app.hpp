@@ -18,6 +18,11 @@ public:
 #ifdef __WXOSX__
     void MacOpenFiles(const wxArrayString& names) override;
 #endif
+#if wxDEBUG_LEVEL
+    // A failed wxWidgets assertion is logged, not fatal: most are recoverable, and the default
+    // handler aborts the whole app (it did, with "!m_font.IsNull()" from the terminal).
+    void OnAssertFailure(const wxChar* file, int line, const wxChar* func, const wxChar* cond, const wxChar* msg) override;
+#endif
     MainFrame* frame() { return frame_; }
     AppContext& context() { return *ctx_; }
 

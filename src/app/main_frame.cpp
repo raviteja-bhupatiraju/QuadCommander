@@ -1993,6 +1993,11 @@ void MainFrame::selection_changed(PanePanel* pane) {
 
 void MainFrame::pane_zoomed(PanePanel* pane, int direction) { pane->zoom_icons(direction); }
 
+void MainFrame::terminal_resized(int sizeDip) {
+    terminalHeightDip_ = std::max(sizeDip, 60);  // what the saved session records
+    ctx_.terminalSizeDip = terminalHeightDip_;   // and what other panes start with
+}
+
 std::vector<Volume> MainFrame::volumes() {
     std::lock_guard lock(volMu_);
     return volumesCache_;

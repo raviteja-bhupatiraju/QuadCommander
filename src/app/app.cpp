@@ -67,6 +67,14 @@ protected:
 };
 }  // namespace
 
+#if wxDEBUG_LEVEL
+void QcApp::OnAssertFailure(const wxChar* file, int line, const wxChar* func, const wxChar* cond, const wxChar* msg) {
+    const auto text = [](const wxChar* s) { return s ? wxString(s).utf8_string() : std::string(); };
+    qc::log(LogLevel::Warn, "wx assertion failed: " + text(cond) + (msg && *msg ? " (" + text(msg) + ")" : "") + " in " + text(func) + " at " + text(file) +
+                                ":" + std::to_string(line));
+}
+#endif
+
 bool QcApp::OnInit() {
     delete wxLog::SetActiveTarget(new FileLogTarget);
     // Command line: parse as UTF-8 strings, never through wx's own parser.

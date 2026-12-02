@@ -113,6 +113,7 @@ public:
     void query_free_space(const std::filesystem::path& p, std::function<void(std::optional<SpaceInfo>)> cb) override;
     void tab_menu(ui::PanePanel* pane, int tabIndex, wxPoint screenPos) override;
     void pane_zoomed(ui::PanePanel* pane, int direction) override;
+    void terminal_resized(int sizeDip) override;
     void close_pane(ui::PanePanel* pane) override;
     ui::PanePanel* pane_at(wxPoint screenPt) override;
 

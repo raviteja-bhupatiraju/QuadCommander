@@ -73,6 +73,7 @@ public:
     virtual void query_free_space(const std::filesystem::path& p, std::function<void(std::optional<SpaceInfo>)> cb) = 0;
     virtual void tab_menu(PanePanel* pane, int tabIndex, wxPoint screenPos) = 0;
     virtual void pane_zoomed(PanePanel* pane, int direction) = 0;
+    virtual void terminal_resized(int sizeDip) = 0;  // the user sized a pane's terminal area: remember it for next time
     virtual void close_pane(PanePanel* pane) = 0;    // its last tab was closed: switch to a smaller layout
     virtual PanePanel* pane_at(wxPoint screenPt) = 0;  // the visible pane under a screen point
 };
@@ -201,6 +202,13 @@ private:
     };
     std::map<const void*, PendingTerminals> pending_;  // restored tabs whose terminals start when first shown
     bool start_pending(const void* tabId);
+    // Tabs docked side by side are rebuilt once the pane has its real size: split while it is still
+    // unsized and the strips come out collapsed (invisible until the next dock re-lays them out).
+    std::string pendingDock_;
+    void apply_pending_dock();
+public:
+    bool dock_pending() const noexcept { return !pendingDock_.empty(); }
+private:
     bool terminalShown_ = false;
     int terminalSizeDip_ = 0;               // 0 = take ctx_.terminalSizeDip
     TerminalDock* dock_for(const void* tabId) const;

@@ -150,7 +150,10 @@ void AddressBar::rebuild_crumbs() {
         auto* b = new wxButton(crumbs_, wxID_ANY, "", wxDefaultPosition, wxDefaultSize, wxBU_EXACTFIT | wxBORDER_NONE);
         const auto slot = pool_.size();
         b->Bind(wxEVT_BUTTON, [this, slot, b](wxCommandEvent&) {
-            if (slot < actions_.size() && actions_[slot]) { actions_[slot](b); }
+            if (slot >= actions_.size() || !actions_[slot]) { return; }
+            // A copy: the action navigates, which rebuilds the crumbs and replaces `actions_` while it runs.
+            const auto action = actions_[slot];
+            action(b);
         });
         pool_.push_back(b);
     }

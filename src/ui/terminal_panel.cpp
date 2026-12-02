@@ -734,8 +734,8 @@ void TerminalPanel::paint() {
         std::unique_ptr<wxGraphicsContext> gc(wxGraphicsContext::CreateFromUnknownDC(dc));
         if (gc) {
             for (const auto& run : runs) {
+                if (run.symbol) { continue; }  // drawn below: Direct2D cannot see the privately loaded symbols font
                 wxFont f = run.bold ? bold_ : font_;
-                if (run.symbol) { f.SetFaceName(symbols_face()); }
                 if (run.italic) { f = f.Italic(); }
                 if (run.underline) { f.SetUnderlined(true); }
                 if (run.strike) { f.SetStrikethrough(true); }
@@ -743,6 +743,17 @@ void TerminalPanel::paint() {
                 gc->DrawText(run.text, run.at.x, run.at.y);
             }
         }
+    }
+    // Powerline and icon glyphs: the bundled symbols font is loaded for GDI only (AddFontMemResourceEx),
+    // so these runs use the plain DC. The graphics context above is gone by now, so nothing overlaps.
+    for (const auto& run : runs) {
+        if (!run.symbol) { continue; }
+        wxFont f = font_;
+        f.SetFaceName(symbols_face());
+        dc.SetFont(f.IsOk() ? f : font_);
+        dc.SetTextForeground(run.fg);
+        dc.SetBackgroundMode(wxPENSTYLE_TRANSPARENT);
+        dc.DrawText(run.text, run.at);
     }
     if (hollowCursor) {  // hollow cursor while the keyboard is elsewhere
         dc.SetPen(wxPen(kDefaultFg));
