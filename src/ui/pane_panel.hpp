@@ -18,6 +18,7 @@
 #include "folder_tree.hpp"
 #include "grid_view.hpp"
 #include "qc/platform/platform.hpp"
+#include "qc/session.hpp"
 
 class wxAuiNotebook;
 class wxAuiTabCtrl;
@@ -44,12 +45,15 @@ struct TabState {
     FilterMode filterMode = FilterMode::Substring;
     std::vector<ColumnSpec> columns = default_columns();
     int iconSize = 96;
+    std::vector<qc::TerminalState> terminals;  // restarted when the tab is shown (see PanePanel::restore)
+    bool terminalShown = false;
 };
 
 struct PaneState {
     std::vector<TabState> tabs;
     int activeTab = 0;
     bool showTree = false;  // per-pane tree mode
+    std::string dock;       // tab strip arrangement (the tab notebook's perspective)
 };
 
 // Services the frame provides to its panes.
@@ -191,6 +195,12 @@ private:
     wxPanel* termHost_ = nullptr;
     std::map<const void*, TerminalDock*> terminals_;
     std::set<const void*> terminalWanted_;  // folder tabs whose terminals were left open
+    struct PendingTerminals {
+        std::vector<qc::TerminalState> specs;
+        bool shown = false;
+    };
+    std::map<const void*, PendingTerminals> pending_;  // restored tabs whose terminals start when first shown
+    bool start_pending(const void* tabId);
     bool terminalShown_ = false;
     int terminalSizeDip_ = 0;               // 0 = take ctx_.terminalSizeDip
     TerminalDock* dock_for(const void* tabId) const;

@@ -57,6 +57,7 @@ TerminalDock::TerminalDock(wxWindow* parent) : wxPanel(parent) {
 bool TerminalDock::add_terminal(const std::filesystem::path& dir, const std::string& shell, const wxString& label,
                                 const std::string& fontFace) {
     auto* term = new TerminalPanel(tabs_);
+    term->set_label(label);
     term->onToggleKey = [this] { if (onToggleKey) { onToggleKey(); } };
     term->onExited = [this, term] {
         // The shell ended on its own (e.g. "exit"): close its tab, like Konsole does.
@@ -79,6 +80,16 @@ bool TerminalDock::add_terminal(const std::filesystem::path& dir, const std::str
 }
 
 int TerminalDock::count() const { return static_cast<int>(tabs_->GetPageCount()); }
+
+std::vector<qc::TerminalState> TerminalDock::specs() const {
+    std::vector<qc::TerminalState> out;
+    for (std::size_t i = 0; i < tabs_->GetPageCount(); ++i) {
+        if (const auto* t = dynamic_cast<const TerminalPanel*>(tabs_->GetPage(i))) {
+            out.push_back({t->launch_command(), utf8_from_wx(t->label())});
+        }
+    }
+    return out;
+}
 
 void TerminalDock::focus_current() {
     const int sel = tabs_->GetSelection();

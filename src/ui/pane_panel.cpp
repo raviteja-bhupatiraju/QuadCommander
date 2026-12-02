@@ -2,6 +2,8 @@
 #include "pane_panel.hpp"
 #include "wx_all.hpp"
 
+#include <cctype>
+#include <cstring>
 #include <wx/artprov.h>
 #include <wx/aui/auibook.h>
 #include <wx/dcbuffer.h>
@@ -542,7 +544,7 @@ void PanePanel::update_title(TabPage* page) {
     }
     tabs_->SetPageText(static_cast<std::size_t>(idx), wx_from_utf8(name));
     // Locked tabs show a lock; tabs with terminals running a terminal; the others a folder.
-    const char* icon = page->locked ? "lock" : terminals_.contains(page) ? "terminal" : "folder";
+    const char* icon = page->locked ? "lock" : terminals_.contains(page) || pending_.contains(page) ? "terminal" : "folder";
     tabs_->SetPageBitmap(static_cast<std::size_t>(idx), icon_bundle(icon, icon_ink()));
 }
 
@@ -598,9 +600,30 @@ void PanePanel::show_terminals(bool show, bool evenIfEmpty) {
     if (show) { dock->focus_current(); }
 }
 
-void PanePanel::sync_terminals() { show_terminals(terminalWanted_.contains(current_page())); }
+void PanePanel::sync_terminals() {
+    if (const auto it = pending_.find(current_page()); it != pending_.end() && it->second.shown) {
+        start_pending(current_page());  // a restored tab with terminals that were open
+    }
+    show_terminals(terminalWanted_.contains(current_page()));
+}
+
+// Starts the terminals a restored tab had, in its folder; they start only when the tab is first
+// shown, so a workspace with many tabs does not launch every shell at once.
+bool PanePanel::start_pending(const void* tabId) {
+    const auto it = pending_.find(tabId);
+    if (it == pending_.end() || tabId != current_page() || !TerminalPanel::supported()) { return false; }
+    const auto job = std::move(it->second);
+    pending_.erase(it);
+    for (const auto& t : job.specs) { new_terminal(t.shell, wx_from_utf8(t.label)); }
+    if (!job.shown) {
+        terminalWanted_.erase(tabId);
+        show_terminals(false);
+    }
+    return true;
+}
 
 void PanePanel::drop_terminals(const void* tabId) {
+    pending_.erase(tabId);
     terminalWanted_.erase(tabId);
     const auto it = terminals_.find(tabId);
     if (it == terminals_.end()) { return; }
@@ -653,6 +676,10 @@ bool PanePanel::toggle_terminal() {
         show_terminals(false);
         focus_content();
         return true;
+    }
+    if (const auto it = pending_.find(page); it != pending_.end()) {  // restored terminals, not started yet
+        it->second.shown = true;
+        return start_pending(page);
     }
     if (terminal_count() == 0) { return new_terminal(); }
     terminalWanted_.insert(page);
@@ -711,6 +738,38 @@ int PanePanel::open_tab_state(TabState ts, bool select, int at) {
     return tabs_->GetPageIndex(page);
 }
 
+namespace {
+// "c2,r1" -> {{'c',2},{'r',1}}: the strips of a pane. Empty unless the text is valid and its tab
+// counts add up to `pages` (so a stale or edited file just gives one strip).
+std::vector<std::pair<char, int>> parse_dock(const std::string& dock, int pages) {
+    std::vector<std::pair<char, int>> out;
+    int total = 0;
+    for (std::size_t i = 0; i < dock.size();) {
+        const char dir = dock[i++];
+        if (!std::strchr("clrtb", dir) || i >= dock.size() || !std::isdigit(static_cast<unsigned char>(dock[i]))) { return {}; }
+        int n = 0;
+        while (i < dock.size() && std::isdigit(static_cast<unsigned char>(dock[i]))) { n = n * 10 + (dock[i++] - '0'); if (n > 10000) { return {}; } }
+        if (n == 0) { return {}; }
+        out.emplace_back(dir, n);
+        total += n;
+        if (i < dock.size() && dock[i] == ',') { ++i; }
+    }
+    return out.size() > 1 && total == pages ? out : std::vector<std::pair<char, int>>{};
+}
+
+int wx_direction(char dir) { return dir == 'l' ? wxLEFT : dir == 'r' ? wxRIGHT : dir == 't' ? wxTOP : wxBOTTOM; }
+
+char dock_letter(int auiDirection) {
+    switch (auiDirection) {
+    case wxAUI_DOCK_LEFT: return 'l';
+    case wxAUI_DOCK_RIGHT: return 'r';
+    case wxAUI_DOCK_TOP: return 't';
+    case wxAUI_DOCK_BOTTOM: return 'b';
+    default: return 'c';
+    }
+}
+}  // namespace
+
 void PanePanel::restore(const PaneState& s, std::function<std::string(const fs::path&)>) {
     restoring_ = true;
     while (tabs_->GetPageCount() > 0) {
@@ -721,9 +780,20 @@ void PanePanel::restore(const PaneState& s, std::function<std::string(const fs::
     if (tabsToOpen.empty()) {
         tabsToOpen.emplace_back();
     }
+    // Tabs docked side by side were saved strip by strip: a new page joins the active strip, so each
+    // further strip is made by splitting its first page off, then selecting it.
+    const auto strips = parse_dock(s.dock, static_cast<int>(tabsToOpen.size()));
+    std::size_t strip = 0, inStrip = 0;
     for (const auto& ts : tabsToOpen) {
         auto* page = make_page(ts);
         tabs_->AddPage(page, wx_from_utf8(qc::to_utf8(ts.path.filename())), false);
+        if (!strips.empty()) {
+            if (inStrip == 0 && strip > 0) {
+                tabs_->Split(static_cast<std::size_t>(tabs_->GetPageIndex(page)), wx_direction(strips[strip].first));
+                tabs_->SetSelection(static_cast<std::size_t>(tabs_->GetPageIndex(page)));
+            }
+            if (++inStrip == static_cast<std::size_t>(strips[strip].second)) { ++strip; inStrip = 0; }
+        }
         const int idx = tabs_->GetPageIndex(page);
         if (ts.mode != ViewMode::Details) {
             tabs_->SetSelection(static_cast<std::size_t>(idx));
@@ -733,11 +803,14 @@ void PanePanel::restore(const PaneState& s, std::function<std::string(const fs::
         if (!ts.filterText.empty()) {
             page->model->set_filter(Filter(ts.filterMode, ts.filterText));
         }
+        if (!ts.terminals.empty()) { pending_[page] = {ts.terminals, ts.terminalShown}; }
         update_title(page);
     }
+    attach_tab_strips();
     restoring_ = false;
     tabs_->SetSelection(static_cast<std::size_t>(std::clamp(s.activeTab, 0, tab_count() - 1)));
     sync_chrome();
+    CallAfter([this] { sync_terminals(); });  // once the pane has its size: a terminal needs it to start
 }
 
 TabState PanePanel::tab_state(const TabPage* page) const {
@@ -749,6 +822,13 @@ TabState PanePanel::tab_state(const TabPage* page) const {
     ts.filterText = page->filterText;
     ts.filterMode = page->filterMode;
     ts.iconSize = page->iconSize;
+    if (const auto it = terminals_.find(page); it != terminals_.end()) {
+        ts.terminals = it->second->specs();
+        ts.terminalShown = terminalWanted_.contains(page);
+    } else if (const auto p = pending_.find(page); p != pending_.end()) {
+        ts.terminals = p->second.specs;  // a tab not visited since the restart keeps its terminals
+        ts.terminalShown = p->second.shown;
+    }
     if (page->details) {
         ts.columns = page->details->columns();
     }
@@ -757,12 +837,49 @@ TabState PanePanel::tab_state(const TabPage* page) const {
 
 PaneState PanePanel::state() const {
     PaneState s;
+    // Tabs are listed strip by strip, so a pane whose tabs are docked side by side can be rebuilt.
+    struct Strip {
+        wxAuiTabCtrl* ctrl;
+        std::vector<std::pair<int, const TabPage*>> pages;  // (position in the strip, page)
+    };
+    std::vector<Strip> strips;
     for (int i = 0; i < tab_count(); ++i) {
-        if (auto* p = page_at(i)) {
+        const auto* p = page_at(i);
+        wxAuiTabCtrl* ctrl = nullptr;
+        int at = 0;
+        if (!p || !tabs_->FindTab(const_cast<TabPage*>(p), &ctrl, &at)) { continue; }
+        auto it = std::ranges::find(strips, ctrl, &Strip::ctrl);
+        if (it == strips.end()) { strips.push_back({ctrl, {}}); it = std::prev(strips.end()); }
+        it->pages.emplace_back(at, p);
+    }
+    // Each strip sits in a pane of the notebook's manager (GetAuiManager() is const-only, but this only
+    // reads): the pane whose rectangle holds the strip's tab control says where the strip is docked.
+    const auto docked = [this](const wxAuiTabCtrl* ctrl) {
+        auto& all = const_cast<wxAuiManager&>(tabs_->GetAuiManager()).GetAllPanes();
+        int direction = wxAUI_DOCK_CENTER;
+        long best = -1;
+        const wxPoint at = ctrl->GetPosition() + wxPoint(1, 1);
+        for (std::size_t k = 0; k < all.GetCount(); ++k) {
+            const wxAuiPaneInfo& pane = all.Item(k);
+            const long area = static_cast<long>(pane.rect.width) * pane.rect.height;
+            if (pane.name != "dummy" && pane.rect.Contains(at) && (best < 0 || area < best)) {  // the innermost pane
+                best = area;
+                direction = pane.dock_direction;
+            }
+        }
+        return direction;
+    };
+    std::string dock;
+    for (auto& strip : strips) {
+        std::ranges::sort(strip.pages, {}, &std::pair<int, const TabPage*>::first);
+        const auto direction = docked(strip.ctrl);
+        dock += (dock.empty() ? "" : ",") + std::string(1, dock_letter(direction)) + std::to_string(strip.pages.size());
+        for (const auto& [at, p] : strip.pages) {
             s.tabs.push_back(tab_state(p));
+            if (p == current_page()) { s.activeTab = static_cast<int>(s.tabs.size()) - 1; }
         }
     }
-    s.activeTab = std::max(0, active_tab());
+    if (strips.size() > 1) { s.dock = dock; }
     return s;
 }
 

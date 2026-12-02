@@ -523,3 +523,38 @@ TEST_CASE("settings: shortcuts of the renamed configuration commands carry over 
     CHECK(parsed.settings.shortcuts.at("file.copy-to") == "Ctrl+K");
     CHECK_FALSE(parsed.settings.shortcuts.contains("config.commit"));
 }
+
+TEST_CASE("terminals, icon size and the tab dock layout survive a save and load") {
+    Session s = make_session(LayoutKind::TwoVertical);
+    auto& tab = s.panes[0].tabs[0];
+    tab.path = "/srv";
+    tab.iconSize = 128;
+    tab.terminalShown = true;
+    tab.terminals = {{"wsl.exe -d Arch", "Arch"}, {"", ""}};
+    s.panes[0].tabs.push_back(TabState{});
+    s.panes[0].dock = "c1,r1";
+    const auto back = load_layout(save_layout(s));
+    CHECK(back.errors.empty());
+    const auto& t = back.session.panes[0].tabs[0];
+    CHECK(t.iconSize == 128);
+    CHECK(t.terminalShown);
+    REQUIRE(t.terminals.size() == 2);
+    CHECK(t.terminals[0].shell == "wsl.exe -d Arch");
+    CHECK(t.terminals[0].label == "Arch");
+    CHECK(t.terminals[1].shell.empty());
+    CHECK(back.session.panes[0].dock == s.panes[0].dock);
+    CHECK(back.session.panes[1].dock.empty());
+}
+
+TEST_CASE("same_setup ignores terminals and icon zoom, but not how the tabs are docked") {
+    Session a = make_session(LayoutKind::Single);
+    a.panes[0].tabs.push_back(TabState{});
+    a.panes[0].dock = "c1,r1";
+    Session b = a;
+    b.panes[0].tabs[0].terminals = {{"", ""}};
+    b.panes[0].tabs[0].terminalShown = true;
+    b.panes[0].tabs[0].iconSize = 64;
+    CHECK(same_setup(a, b));
+    b.panes[0].dock = "c2";  // both tabs in one strip instead of two
+    CHECK_FALSE(same_setup(a, b));
+}

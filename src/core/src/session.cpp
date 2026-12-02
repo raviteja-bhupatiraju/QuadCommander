@@ -82,6 +82,11 @@ bool same_setup(const Session& a, const Session& b) {
         s.activePane = 0;
         for (auto& p : s.panes) {
             p.activeTab = 0;
+            for (auto& t : p.tabs) {  // moving a terminal or zooming icons is not editing the setup
+                t.terminals.clear();
+                t.terminalShown = false;
+                t.iconSize = 0;
+            }
         }
         s.splitters.clear();  // compared separately, with a tolerance
         return s;
@@ -171,6 +176,7 @@ std::string save_layout(const Session& session) {
         const auto& pane = s.panes[p];
         doc.set(pane_section(p), "active_tab", std::to_string(pane.activeTab));
         doc.set(pane_section(p), "tabs", std::to_string(pane.tabs.size()));
+        if (!pane.dock.empty()) { doc.set(pane_section(p), "dock", pane.dock); }
         for (std::size_t t = 0; t < pane.tabs.size(); ++t) {
             const auto& tab = pane.tabs[t];
             const auto sec = tab_section(p, t);
@@ -179,6 +185,15 @@ std::string save_layout(const Session& session) {
             doc.set(sec, "view", encode_view_prefs(tab.view));
             doc.set(sec, "filter_mode", std::string(to_string(tab.filterMode)));
             doc.set(sec, "filter", tab.filterText);
+            if (tab.iconSize > 0) { doc.set(sec, "icon_size", std::to_string(tab.iconSize)); }
+            if (!tab.terminals.empty()) {
+                doc.set(sec, "terminals", std::to_string(tab.terminals.size()));
+                doc.set(sec, "terminal_shown", bool_text(tab.terminalShown));
+                for (std::size_t k = 0; k < tab.terminals.size(); ++k) {
+                    doc.set(sec, "terminal." + std::to_string(k) + ".shell", tab.terminals[k].shell);
+                    doc.set(sec, "terminal." + std::to_string(k) + ".label", tab.terminals[k].label);
+                }
+            }
         }
     }
     return write_ini(doc);
@@ -240,6 +255,14 @@ void read_tab(Reader& r, const IniDoc& doc, const std::string& sec, TabState& ta
         }
     }
     tab.filterText = r.text(sec, "filter", "");
+    r.number(sec, "icon_size", tab.iconSize, 0, 1024);
+    std::size_t terminals = 0;
+    r.number(sec, "terminals", terminals, 0, 16);
+    for (std::size_t k = 0; k < terminals; ++k) {
+        const auto key = "terminal." + std::to_string(k);
+        tab.terminals.push_back({r.text(sec, key + ".shell", ""), r.text(sec, key + ".label", "")});
+    }
+    r.flag(sec, "terminal_shown", tab.terminalShown);
 }
 }  // namespace
 
@@ -288,6 +311,7 @@ SessionParse load_layout(std::string_view text) {
         std::size_t tabs = 1;
         r.number(pane_section(p), "tabs", tabs, 1, static_cast<std::int64_t>(kMaxTabsPerPane));
         r.number(pane_section(p), "active_tab", pane.activeTab, 0, 1000);
+        pane.dock = r.text(pane_section(p), "dock", "");
         pane.tabs.assign(tabs, TabState{});
         for (std::size_t t = 0; t < tabs; ++t) {
             read_tab(r, doc, tab_section(p, t), pane.tabs[t]);

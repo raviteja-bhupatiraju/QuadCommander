@@ -6,6 +6,9 @@
 #include <filesystem>
 #include <functional>
 #include <string>
+#include <vector>
+
+#include "qc/session.hpp"
 
 class wxAuiNotebook;
 class wxAuiNotebookEvent;
@@ -21,6 +24,7 @@ public:
     bool add_terminal(const std::filesystem::path& dir, const std::string& shell, const wxString& label = {},
                       const std::string& fontFace = {});
     int count() const;
+    std::vector<qc::TerminalState> specs() const;  // what to start again to get these terminals back
     void focus_current();
 
     std::function<void()> onNewTab;      // header "+" button: the default shell

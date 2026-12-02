@@ -99,6 +99,9 @@ ui::TabState to_ui_tab(const TabState& t, const fs::path& home) {
     u.filterText = t.filterText;
     u.filterMode = t.filterMode;
     u.columns = to_ui_columns(t.view.columns);
+    if (t.iconSize > 0) { u.iconSize = t.iconSize; }
+    u.terminals = t.terminals;
+    u.terminalShown = t.terminalShown;
     return u;
 }
 
@@ -111,6 +114,9 @@ TabState to_core_tab(const ui::TabState& u) {
     t.view.columns = to_core_columns(u.columns);
     t.filterText = u.filterText;
     t.filterMode = u.filterMode;
+    t.iconSize = u.iconSize;
+    t.terminals = u.terminals;
+    t.terminalShown = u.terminalShown;
     return t;
 }
 
@@ -1101,6 +1107,7 @@ Session MainFrame::capture_session() const {
         const auto st = p->state();
         for (const auto& t : st.tabs) { ps.tabs.push_back(to_core_tab(t)); }
         ps.activeTab = static_cast<std::size_t>(std::max(0, st.activeTab));
+        ps.dock = st.dock;
         s.panes.push_back(std::move(ps));
     }
     s.activePane = active_;
@@ -1137,6 +1144,7 @@ void MainFrame::apply_panes(const Session& sIn) {
         const PaneState& src = i < s.panes.size() ? s.panes[i] : kEmpty;
         for (const auto& t : src.tabs) { ps.tabs.push_back(to_ui_tab(t, home)); }
         ps.activeTab = static_cast<int>(src.activeTab);
+        ps.dock = src.dock;
         for (auto& t : ps.tabs) {
             t.sort.caseSensitive = ctx_.caseSensitive;
         }
@@ -1656,6 +1664,21 @@ bool MainFrame::MSWTranslateMessage(WXMSG* msg) {
 }
 
 WXLRESULT MainFrame::MSWWindowProc(WXUINT msg, WXWPARAM wParam, WXLPARAM lParam) {
+    if (msg == WM_ENTERSIZEMOVE) { inMoveLoop_ = true; }
+    if (msg == WM_DPICHANGED && inMoveLoop_) {
+        const auto* r = reinterpret_cast<const RECT*>(lParam);
+        pendingDpi_ = PendingDpi{wParam, {r->left, r->top, r->right, r->bottom}};  // the latest wins
+        return 0;
+    }
+    if (msg == WM_EXITSIZEMOVE) {
+        inMoveLoop_ = false;
+        const WXLRESULT result = wxFrame::MSWWindowProc(msg, wParam, lParam);
+        if (const auto pending = std::exchange(pendingDpi_, std::nullopt)) {
+            RECT r{pending->rect[0], pending->rect[1], pending->rect[2], pending->rect[3]};
+            wxFrame::MSWWindowProc(WM_DPICHANGED, pending->wParam, reinterpret_cast<WXLPARAM>(&r));
+        }
+        return result;
+    }
     if (titleMode_) {
         const HWND hwnd = GetHWND();
         if (msg == WM_NCCALCSIZE && wParam) {

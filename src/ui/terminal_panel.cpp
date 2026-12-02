@@ -446,6 +446,7 @@ void TerminalPanel::prefetch() {
 bool TerminalPanel::start(const std::filesystem::path& dir, const std::string& shell, const std::string& fontFace) {
     pty_.reset();
     exited_ = false;
+    launch_ = shell;
     const std::string command = shell.empty() ? system_default_shell() : shell;
     if (const wxString face = monospace_face(command, fontFace); !face.empty()) {
         font_ = wxFont(wxFontInfo(fontPoints_).FaceName(face));

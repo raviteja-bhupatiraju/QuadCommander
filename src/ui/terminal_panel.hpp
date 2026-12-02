@@ -48,6 +48,9 @@ public:
     // background thread, so the first terminal does not wait for it.
     static void prefetch();
     bool running() const;
+    const std::string& launch_command() const { return launch_; }  // as given to start(): empty = the default shell
+    const wxString& label() const { return label_; }
+    void set_label(const wxString& l) { label_ = l; }
     void focus_terminal();
     void refresh();
 
@@ -75,6 +78,8 @@ private:
     void on_char_hook(wxKeyEvent& e);
     void on_char(wxKeyEvent& e);
 
+    std::string launch_;
+    wxString label_;
     std::unique_ptr<Pty> pty_;
     term::Screen screen_{80, 24};
     std::mutex mu_;                // guards pending_ and flushQueued_ (filled by the reader thread)

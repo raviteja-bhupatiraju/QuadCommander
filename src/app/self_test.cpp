@@ -314,6 +314,16 @@ private:
             check(!frame_.terminal_visible(), "F4 hides the terminal (shells keep running)");
             reg.run("view.terminal");
             check(frame_.terminal_visible() && frame_.terminal_count_for_active() == 2, "F4 again brings the same terminals back");
+            {
+                auto& pane = frame_.active();
+                const auto saved = pane.state();
+                check(!saved.tabs[static_cast<std::size_t>(saved.activeTab)].terminals.empty() &&
+                          saved.tabs[static_cast<std::size_t>(saved.activeTab)].terminalShown,
+                      "the saved tab records its terminals and that they were open");
+                pane.restore(saved);  // as after a restart: the shells start again, in the tab's folder
+                for (int i = 0; i < 40; ++i) { wxYield(); wxMilliSleep(10); }
+                check(frame_.terminal_visible() && frame_.terminal_count_for_active() == 2, "restoring starts the terminals again");
+            }
             frame_.active().select_tab(1);
             frame_.active().close_tab(1);  // closing a folder tab ends its terminals
             wxYield();
@@ -329,6 +339,18 @@ private:
             pane.dock_tab(1, wxRIGHT);
             wxYield();
             check(pane.tab_count() == 2, "a second folder tab docked beside the first");
+            const auto saved = pane.state();
+            check(saved.dock == "c1,r1" && saved.tabs.size() == 2, "the saved pane records the two strips");
+            pane.restore(saved);
+            wxYield();
+            const auto again = pane.state();
+            check(pane.tab_count() == 2 && again.dock == saved.dock, "restoring brings the docked tabs back side by side");
+            pane.open_tab(root / "d", true);  // joins the active strip
+            wxYield();
+            const auto three = pane.state();
+            pane.restore(three);
+            wxYield();
+            check(pane.state().dock == three.dock && pane.tab_count() == 3, "a strip with two tabs round-trips too");
             while (pane.tab_count() > 1) { pane.close_tab(pane.tab_count() - 1); }
         }
 
@@ -376,6 +398,26 @@ private:
         const auto session = frame_.capture_session();
         const auto reparsed = load_layout(save_layout(session));
         check(!reparsed.usedDefaults && reparsed.session == session, "session text round trip");
+
+        // --- what a pane keeps beyond folders: docked strips, terminals, icon size (frame level)
+        {
+            auto rich = frame_.capture_session();
+            auto& pane = rich.panes[0];
+            pane.tabs.push_back(pane.tabs[0]);
+            pane.tabs[0].iconSize = 128;
+            pane.tabs[0].terminals = {{"", "Shell"}};
+            pane.tabs[0].terminalShown = false;  // kept for later; started when the tab asks for it
+            pane.dock = "c1,r1";
+            frame_.apply_session(rich, false);
+            settle();
+            const auto back = frame_.capture_session();
+            check(back.panes[0].dock == "c1,r1" && back.panes[0].tabs.size() == 2, "applying then capturing keeps the docked strips");
+            check(back.panes[0].tabs[0].iconSize == 128 && back.panes[0].tabs[0].terminals.size() == 1 &&
+                      back.panes[0].tabs[0].terminals[0].label == "Shell",
+                  "icon size and terminals survive applying and capturing a session");
+            frame_.apply_session(session, false);
+            settle();
+        }
 
         // --- saved workspaces: save a setup, change everything, switch back
         reg.run("layout.two-vertical");

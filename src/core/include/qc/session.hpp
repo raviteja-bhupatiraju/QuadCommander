@@ -32,18 +32,32 @@ std::optional<LayoutAfterClose> layout_without(LayoutKind k, int closed);
 int splitter_count(LayoutKind k);
 std::vector<double> default_splitters(LayoutKind k);
 
+// A terminal of a folder tab: what to start again after a restart (the shell's own state is not kept).
+struct TerminalState {
+    std::string shell;  // command line; empty = the default shell
+    std::string label;  // the shell's name as shown on the tab
+    bool operator==(const TerminalState&) const = default;
+};
+
 struct TabState {
     std::string path;  // UTF-8; empty = the default start folder
     bool locked = false;
     ViewPrefs view;
     FilterMode filterMode = FilterMode::Substring;
     std::string filterText;
+    int iconSize = 0;  // icon and thumbnail size in pixels; 0 = the default
+    std::vector<TerminalState> terminals;  // restarted in the tab's folder
+    bool terminalShown = false;            // the terminal area was open
     bool operator==(const TabState&) const = default;
 };
 
 struct PaneState {
     std::vector<TabState> tabs{TabState{}};
     std::size_t activeTab = 0;
+    // How the tabs are split into strips inside the pane (docked side by side). `tabs` are listed
+    // strip by strip; this says how many tabs each strip has and where it is docked, e.g. "c2,r1":
+    // a centre strip with two tabs, then a strip docked to the right with one. Empty = one strip.
+    std::string dock;
     bool operator==(const PaneState&) const = default;
 };
 

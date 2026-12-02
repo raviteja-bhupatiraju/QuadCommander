@@ -2,6 +2,7 @@
 // and every command. Menus, toolbar, context menus and accelerators dispatch through the
 // CommandRegistry so each feature has one code path.
 #pragma once
+#include <optional>
 #include <wx/frame.h>
 #include <wx/fswatcher.h>
 #include <wx/timer.h>
@@ -49,6 +50,15 @@ class MainFrame : public wxFrame, public ui::PaneHost {
 public:
 #ifdef __WXMSW__
     WXLRESULT MSWWindowProc(WXUINT msg, WXWPARAM wParam, WXLPARAM lParam) override;
+    // While the window is being dragged, a change of screen scale (DPI) is held back and applied once
+    // when it is dropped: applying it re-scales and re-lays-out every control, and Windows can ask for
+    // it again and again as the window moves over screens of different scale.
+    bool inMoveLoop_ = false;
+    struct PendingDpi {
+        WXWPARAM wParam;
+        long rect[4];  // left, top, right, bottom: the size Windows suggests at the new scale
+    };
+    std::optional<PendingDpi> pendingDpi_;
     // Keys for an embedded console skip the app's shortcuts (menu or accelerator table).
     bool MSWTranslateMessage(WXMSG* msg) override;
 #endif
