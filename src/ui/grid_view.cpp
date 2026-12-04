@@ -61,6 +61,11 @@ GridView::GridView(wxWindow* parent, std::shared_ptr<PaneModel> model, ViewConte
         Bind(ev, &GridView::on_mouse, this);
     }
     Bind(wxEVT_CHAR_HOOK, &GridView::on_key, this);
+    Bind(wxEVT_SYS_COLOUR_CHANGED, [this](wxSysColourChangedEvent& e) {
+        artCache_.clear();  // icon ink and badge colours follow the theme
+        Refresh(false);
+        e.Skip();
+    });
     Bind(wxEVT_SET_FOCUS, [this](wxFocusEvent& e) {
         if (onGotFocus) {
             onGotFocus();
@@ -208,6 +213,21 @@ wxBitmap GridView::icon_for(std::size_t row, int px) {
     return bmp;
 }
 
+// Link or executable marker for the cell's icon (links win, as in the other views); null bitmap when neither applies.
+const wxBitmap& GridView::badge_for(const Entry& e, int px) {
+    static const wxBitmap none;
+    const int kind = e.flags & kSymlink ? 1 : e.flags & kExecutable && !e.is_dir() ? 2 : 0;
+    if (kind == 0) {
+        return none;
+    }
+    const int size = std::max(12, px * 2 / 5);
+    const int key = kind * 4096 + size;
+    if (const auto it = artCache_.find(key); it != artCache_.end()) {
+        return it->second;
+    }
+    return artCache_[key] = icon_bitmap(kind == 1 ? "badge-link" : "badge-exec", size);
+}
+
 bool GridView::thumbable(std::size_t row) const { return !model_->entry(row).is_dir() && is_image_ext(model_->ext(row)); }
 
 std::string GridView::thumb_key(std::size_t row, int px) const {
@@ -334,7 +354,11 @@ void GridView::paint() {
                 bmp = icon_for(row, px);
             }
             if (bmp.IsOk()) {
-                dc.DrawBitmap(bmp, r.x + (r.width - bmp.GetWidth()) / 2, r.y + 4 + (px - bmp.GetHeight()) / 2, true);
+                const int x = r.x + (r.width - bmp.GetWidth()) / 2, y = r.y + 4 + (px - bmp.GetHeight()) / 2;
+                dc.DrawBitmap(bmp, x, y, true);
+                if (const auto& badge = badge_for(model_->entry(row), px); badge.IsOk()) {
+                    dc.DrawBitmap(badge, x, y + bmp.GetHeight() - badge.GetHeight(), true);
+                }
             }
             const wxRect textRect(r.x + 2, r.y + px + 8, r.width - 4, r.height - px - 10);
             dc.SetClippingRegion(textRect);

@@ -2,6 +2,9 @@
 
 #include "qc/terminal_screen.hpp"
 
+#include <chrono>
+#include <string>
+
 using qc::term::Color;
 using qc::term::Screen;
 
@@ -356,4 +359,19 @@ TEST_CASE("terminal: combining marks join the previous cell; DECSCUSR sets the c
     CHECK(s.cursor_style() == 5);
     s.feed("\x1b[2 q");
     CHECK(s.cursor_style() == 2);
+}
+
+TEST_CASE("terminal: a column change with a full scrollback stays cheap") {
+    Screen s(80, 24, 10000);
+    std::string text;
+    for (int i = 0; i < 10100; ++i) { text += "line " + std::to_string(i) + " " + std::string(60, 'x') + "\r\n"; }
+    s.feed(text);
+    CHECK(s.scrollback_size() == 10000);
+    const auto t0 = std::chrono::steady_clock::now();
+    s.resize(60, 24);
+    s.resize(100, 24);
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+    CHECK(ms < 500);
+    CHECK(s.cols() == 100);
+    CHECK(s.scrollback_size() <= 10000);
 }

@@ -1,4 +1,4 @@
-// Bounded undo history for reversible operations: rename, move (same volume), new folder and
+// Bounded undo history for reversible operations: rename, move (a cross-device move is undone by copy, verify and delete), new folder and
 // items created by a copy. Undo is conservative: it refuses, changing nothing, when anything
 // involved was modified or is in the way since the operation.
 #pragma once

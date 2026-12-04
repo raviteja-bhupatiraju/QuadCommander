@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <iterator>
 #include <optional>
 #include <ranges>
 #include <utility>
@@ -802,16 +803,21 @@ void Screen::osc() {
 // ---- size -------------------------------------------------------------------------------------
 
 // The main screen and its scrollback are reflowed (soft-wrapped lines are joined and cut again), keeping the
-// cursor on the same character. Rows leave the top into the scrollback, or come back from it.
+// cursor on the same character. Rows leave the top into the scrollback, or come back from it. Only the newest
+// kReflowRows scrollback rows (extended back to the start of their logical line) are reflowed, which keeps a
+// resize cheap with a full scrollback; older rows keep their old width.
 void Screen::reflow_main(int cols, int rows) {
     int& curX = alt_ ? saved_.x : cx_;  // while the alternate screen is up, the main cursor is the saved one
     int& curY = alt_ ? saved_.y : cy_;
-    const std::size_t above = scrollback_.size();
+    constexpr std::size_t kReflowRows = 2000;
+    std::size_t head = scrollback_.size() - std::min(scrollback_.size(), kReflowRows);
+    while (head > 0 && scrollback_[head - 1].wrapped) { --head; }
+    const std::size_t above = scrollback_.size() - head;
     std::vector<Row> src;
     src.reserve(above + rows_v_.size());
-    for (auto& r : scrollback_) { src.push_back(std::move(r)); }
-    for (auto& r : rows_v_) { src.push_back(std::move(r)); }
-    scrollback_.clear();
+    std::ranges::move(scrollback_.begin() + static_cast<std::ptrdiff_t>(head), scrollback_.end(), std::back_inserter(src));
+    scrollback_.erase(scrollback_.begin() + static_cast<std::ptrdiff_t>(head), scrollback_.end());
+    std::ranges::move(rows_v_, std::back_inserter(src));
     auto re = reflow(src, above + static_cast<std::size_t>(std::clamp(curY, 0, rows_ - 1)), std::clamp(curX, 0, cols_ - 1), cols);
     auto& all = re.rows;
     std::size_t last = re.cursorRow;  // the last row with something in it (or the cursor's)

@@ -72,6 +72,7 @@ private:
     void on_mouse(wxMouseEvent& e);
     void on_key(wxKeyEvent& e);
     wxBitmap icon_for(std::size_t row, int px);
+    const wxBitmap& badge_for(const Entry& e, int px);
 
     std::shared_ptr<PaneModel> model_;
     ViewContext& ctx_;
@@ -84,7 +85,7 @@ private:
     std::string typeAhead_;
     wxLongLong typeAheadAt_ = 0;
     ThumbCache thumbs_;
-    std::unordered_map<int, wxBitmap> artCache_;
+    std::unordered_map<int, wxBitmap> artCache_;  // folder/file icons and overlay badges by kind and size
     // Keys the paint pass still wants; workers skip anything not in here (cancel on scroll-away).
     struct Wanted { std::mutex mu; std::unordered_set<std::string> keys; };
     std::shared_ptr<Wanted> wanted_ = std::make_shared<Wanted>();

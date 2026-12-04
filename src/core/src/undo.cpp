@@ -1,6 +1,7 @@
 #include "qc/undo.hpp"
 
 #include <algorithm>
+#include <cstdint>
 #include <set>
 
 #include "qc/path_util.hpp"
@@ -21,6 +22,77 @@ bool unchanged(const FileStat& now, const FileStat& then) {
         return false;
     }
     return now.is_dir() || (now.size == then.size && now.mtime == then.mtime);
+}
+
+// Cross-device fallback of a reverse rename (mirrors the executor's move): copy under a temporary
+// name, verify, rename into place, and only then delete the source.
+std::error_code copy_verified(IFileSystem& fsys, const fs::path& src, const FileStat& st, const fs::path& dst) {
+    const auto tmp = dst.parent_path() / (".qc-undo-" + to_utf8(dst.filename()) + ".part");
+    const auto discard = [&](std::error_code ec) {
+        (void)fsys.remove(tmp);
+        return ec;
+    };
+    if (const auto ec = fsys.copy_file_data(src, tmp, [](std::uint64_t) {}, {})) {
+        return discard(ec);
+    }
+    if (st.mtime != 0) {
+        (void)fsys.set_times(tmp, st.mtime);
+    }
+    if (st.mode != 0) {
+        (void)fsys.set_permissions(tmp, st.mode);
+    }
+    const auto copy = fsys.stat(tmp);
+    const auto after = fsys.stat(src);
+    if (!copy || !after || copy->size != st.size || after->size != st.size || after->mtime != st.mtime) {
+        return discard(errc_of(std::errc::io_error));
+    }
+    const auto ec = fsys.rename(tmp, dst);
+    return ec ? discard(ec) : std::error_code{};
+}
+
+std::error_code move_tree(IFileSystem& fsys, const fs::path& src, const fs::path& dst) {
+    const auto st = fsys.stat(src);
+    if (!st) {
+        return st.error();
+    }
+    if (st->is_symlink()) {
+        const auto target = fsys.read_symlink(src);
+        if (!target) {
+            return target.error();
+        }
+        const auto ec = fsys.create_symlink(*target, dst);
+        return ec ? ec : fsys.remove(src);
+    }
+    if (!st->is_dir()) {
+        const auto ec = copy_verified(fsys, src, *st, dst);
+        return ec ? ec : fsys.remove(src);
+    }
+    if (const auto ec = fsys.make_dir(dst)) {
+        return ec;
+    }
+    const auto children = fsys.list_children(src);
+    if (!children) {
+        return children.error();
+    }
+    for (const auto& child : *children) {
+        if (const auto ec = move_tree(fsys, child, dst / child.filename())) {
+            return ec;
+        }
+    }
+    if (st->mtime != 0) {
+        (void)fsys.set_times(dst, st->mtime);
+    }
+    if (st->mode != 0) {
+        (void)fsys.set_permissions(dst, st->mode);
+    }
+    return fsys.remove(src);
+}
+
+// A rename, falling back to copy-verify-delete when `from` and `to` are on different devices
+// (the same fallback that made the recorded move in the first place).
+std::error_code relocate(IFileSystem& fsys, const fs::path& from, const fs::path& to) {
+    const auto ec = fsys.rename(from, to);
+    return ec == std::errc::cross_device_link ? move_tree(fsys, from, to) : ec;
 }
 
 std::string count_label(const char* verb, std::size_t n) {
@@ -173,9 +245,9 @@ UndoResult UndoJournal::undo_moves(IFileSystem& fsys, const Entry& e) const {
     }
     std::vector<const Item*> undone;
     for (auto it = e.items.rbegin(); it != e.items.rend(); ++it) {
-        if (const auto ec = fsys.rename(it->path, it->from)) {
+        if (const auto ec = relocate(fsys, it->path, it->from)) {
             for (auto d = undone.rbegin(); d != undone.rend(); ++d) {  // best-effort rollback
-                (void)fsys.rename((*d)->from, (*d)->path);
+                (void)relocate(fsys, (*d)->from, (*d)->path);
             }
             remove_made();
             return refuse(ec, "rename failed: " + ec.message(), it->path);

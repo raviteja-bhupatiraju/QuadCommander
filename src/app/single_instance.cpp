@@ -3,7 +3,11 @@
 
 #include <wx/utils.h>
 
+#include <algorithm>
+#include <atomic>
+#include <cstdio>
 #include <fstream>
+#include <optional>
 #include <sstream>
 #ifdef _WIN32
 #include <windows.h>
@@ -33,6 +37,69 @@ private:
     InstanceServer& server_;
 };
 
+#ifdef __WXMSW__
+// Windows hands paths over through a directory of message files: every launch drops its own
+// uniquely named file (written under a temporary name, then renamed, so it appears complete) and
+// the running instance consumes them in name order, which is arrival order (FILETIME first).
+std::string inbox_message_name() {
+    static std::atomic<unsigned> counter{0};
+    FILETIME ft;
+    ::GetSystemTimeAsFileTime(&ft);
+    char name[64];
+    std::snprintf(name, sizeof name, "%08lx%08lx-%08lx-%04x.msg", static_cast<unsigned long>(ft.dwHighDateTime),
+                  static_cast<unsigned long>(ft.dwLowDateTime), static_cast<unsigned long>(::GetCurrentProcessId()),
+                  counter.fetch_add(1) & 0xffffU);
+    return name;
+}
+
+bool post_to_inbox(const fs::path& inbox, const std::vector<std::string>& paths) {
+    std::error_code ec;
+    fs::create_directories(inbox, ec);
+    const auto msg = inbox / inbox_message_name();
+    auto tmp = msg;
+    tmp.replace_extension(".tmp");
+    {
+        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+        for (const auto& p : paths) { out << p << "\n"; }
+        out << "\n";
+        if (!out.flush()) {
+            out.close();
+            fs::remove(tmp, ec);
+            return false;
+        }
+    }
+    fs::rename(tmp, msg, ec);
+    if (ec) { fs::remove(tmp, ec); }
+    return !ec;
+}
+
+// Reads and deletes every message in `inbox`, oldest first; nullopt when there were none.
+std::optional<std::vector<std::string>> take_inbox(const fs::path& inbox) {
+    std::error_code ec;
+    std::vector<fs::path> files;
+    for (fs::directory_iterator it(inbox, ec), end; !ec && it != end; it.increment(ec)) {
+        if (it->path().extension() == ".msg") { files.push_back(it->path()); }
+    }
+    if (files.empty()) { return std::nullopt; }
+    std::ranges::sort(files);
+    std::optional<std::vector<std::string>> taken;
+    for (const auto& f : files) {
+        std::ifstream in(f, std::ios::binary);
+        std::vector<std::string> lines;
+        for (std::string line; std::getline(in, line);) {
+            if (!line.empty() && line.back() == '\r') { line.pop_back(); }
+            if (!line.empty()) { lines.push_back(std::move(line)); }
+        }
+        in.close();
+        fs::remove(f, ec);
+        if (ec) { continue; }  // still locked: it stays and is delivered (once) by a later poll
+        if (!taken) { taken.emplace(); }
+        taken->insert(taken->end(), lines.begin(), lines.end());
+    }
+    return taken;
+}
+#endif
+
 class ClientObject : public wxClient {
 public:
     wxConnectionBase* OnMakeConnection() override { return new wxConnection; }
@@ -53,18 +120,11 @@ bool SingleInstance::acquire(const fs::path& lockDir, const std::vector<std::str
     }
 #ifdef __WXMSW__
     // wxIPC on Windows needs a TCP port (reachable from the network), so paths are handed over
-    // through an inbox file instead; the running instance polls it (see listen()).
-    {
-        ::AllowSetForegroundWindow(ASFW_ANY);  // this process just got the user's input: let the running one take the focus
-        const auto inbox = lockDir / "instance.inbox";
-        const auto tmp = lockDir / ("instance.inbox." + std::to_string(::GetCurrentProcessId()));
-        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-        for (const auto& p : paths) { out << p << "\n"; }
-        out << "\n";
-        out.close();
-        fs::rename(tmp, inbox, ec);
-        return false;
-    }
+    // as a message file in an inbox directory that the running instance polls (see listen()).
+    ::AllowSetForegroundWindow(ASFW_ANY);  // this process just got the user's input: let the running one take the focus
+    if (post_to_inbox(lockDir / "instance.inbox", paths)) { return false; }
+    qc::log(LogLevel::Warn, "could not hand the paths to the running instance; starting anyway");
+    return true;
 #else
     ClientObject client;
     std::unique_ptr<wxConnectionBase> conn(client.MakeConnection("localhost", ui::wx_from_utf8(endpoint_), "QuadCommander"));
@@ -103,19 +163,12 @@ void bring_to_front(wxTopLevelWindow& w) {
 
 void SingleInstance::listen(std::function<void(const std::vector<std::string>&)> onPaths) {
 #ifdef __WXMSW__
-    // Poll the inbox written by a second launch (see acquire()).
+    // Poll the inbox directory written by second launches (see acquire()).
     struct Poller : wxTimer {
         fs::path inbox;
         std::function<void(const std::vector<std::string>&)> cb;
         void Notify() override {
-            std::error_code ec;
-            if (!fs::exists(inbox, ec)) { return; }
-            std::ifstream in(inbox, std::ios::binary);
-            std::vector<std::string> paths;
-            for (std::string line; std::getline(in, line);) { if (!line.empty()) { paths.push_back(line); } }
-            in.close();
-            fs::remove(inbox, ec);
-            cb(paths);
+            if (const auto paths = take_inbox(inbox)) { cb(*paths); }
         }
     };
     auto poller = std::make_unique<Poller>();

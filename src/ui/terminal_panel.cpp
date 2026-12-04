@@ -359,9 +359,10 @@ TerminalPanel::TerminalPanel(wxWindow* parent)
     set_font_points(10);
     Bind(wxEVT_PAINT, [this](wxPaintEvent&) { paint(); });
     Bind(wxEVT_SIZE, [this](wxSizeEvent& e) {
-        fit_screen();
+        fitTimer_.StartOnce(100);  // a drag resizes the screen (and its reflow) once, when it settles; meanwhile it is painted cropped
         e.Skip();
     });
+    Bind(wxEVT_TIMER, [this](wxTimerEvent&) { fit_screen(); }, fitTimer_.GetId());
     Bind(wxEVT_SET_FOCUS, [this](wxFocusEvent& e) {
         if (screen_.focus_events()) { send("\x1b[I"); }
         cursorOn_ = true;

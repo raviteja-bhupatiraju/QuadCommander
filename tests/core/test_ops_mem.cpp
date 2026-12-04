@@ -5,6 +5,7 @@
 #include <thread>
 
 #include "qc/ops.hpp"
+#include "qc/undo.hpp"
 #include "test_support.hpp"
 
 namespace fs = std::filesystem;
@@ -442,6 +443,24 @@ TEST_CASE("a rename that crosses volumes falls back to copy and delete") {
     CHECK(names_in(*m, "/vol2/dst/src/sub") == std::vector<std::string>{"b.txt", "c.bin"});
     REQUIRE(s.completed.size() == 1);
     CHECK(s.completed[0].kind == StepKind::Rename);
+}
+
+TEST_CASE("undo of a move that fell back to copy and delete restores the tree") {
+    auto m = sample_tree();
+    m->add_volume("/vol2", 2, std::uint64_t{1} << 40);
+    m->add_dir("/vol2/dst");
+    REQUIRE_FALSE(m->set_times("/src/sub", 555));
+    auto fake = std::make_shared<OneVolumeFs>(m);
+    const auto s = run_plan(fake, plan_of(*fake, OpKind::Move, {"/src"}, "/vol2/dst"));
+    REQUIRE(s.state == JobState::Completed);
+    UndoJournal j;
+    j.record_job(*m, OpKind::Move, s);
+    REQUIRE(j.can_undo());
+    CHECK(j.undo(*m).ok);
+    CHECK_FALSE(m->exists("/vol2/dst/src"));
+    CHECK(m->stat("/src/sub/c.bin")->size == 300);
+    CHECK(m->stat("/src/sub")->mtime == 555);
+    CHECK(names_in(*m, "/src/sub") == std::vector<std::string>{"b.txt", "c.bin"});
 }
 
 TEST_CASE("permission denied on one item is recorded and the job continues; retry finishes it") {

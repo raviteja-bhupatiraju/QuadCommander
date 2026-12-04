@@ -283,6 +283,49 @@ TEST_CASE("undo move rolls back when a rename fails midway") {
     CHECK_FALSE(m.exists("/s/b"));
 }
 
+namespace {
+// The state after a move that crossed volumes: the item sits on /vol2, its old folder /s is empty.
+MemFs moved_across_volumes() {
+    MemFs m;
+    m.add_volume("/vol2", 2, std::uint64_t{1} << 40);
+    m.add_dir("/s");
+    m.add_dir("/vol2/d");
+    return m;
+}
+}  // namespace
+
+TEST_CASE("undo of a cross-device move falls back to copy, verify and delete") {
+    auto m = moved_across_volumes();
+    m.add_file("/vol2/d/a", 7, 1'234'000);
+    m.add_file("/vol2/d/dir/x", 5, 2'000'000);
+    REQUIRE_FALSE(m.set_times("/vol2/d/dir", 555));
+    UndoJournal j;
+    j.record_move(m, {{"/s/a", "/vol2/d/a"}, {"/s/dir", "/vol2/d/dir"}});
+    REQUIRE(m.rename("/vol2/d/a", "/s/a") == std::errc::cross_device_link);
+    const auto r = j.undo(m);
+    CHECK(r.ok);
+    CHECK(m.stat("/s/a")->size == 7);
+    CHECK(m.stat("/s/a")->mtime == 1'234'000);
+    CHECK(m.stat("/s/dir/x")->size == 5);
+    CHECK(m.stat("/s/dir")->mtime == 555);
+    CHECK(m.list_children("/vol2/d")->empty());
+    CHECK(names_in(m, "/s") == std::vector<std::string>{"a", "dir"});
+}
+
+TEST_CASE("a failed cross-device undo keeps the item and leaves no temporary file") {
+    auto m = moved_across_volumes();
+    m.add_file("/vol2/d/a", 7);
+    UndoJournal j;
+    j.record_move(m, {{"/s/a", "/vol2/d/a"}});
+    m.inject_failure("/vol2/d/a", std::make_error_code(std::errc::io_error), FsOp::ReadData);
+    const auto r = j.undo(m);
+    CHECK_FALSE(r.ok);
+    CHECK(r.ec == std::errc::io_error);
+    CHECK(m.exists("/vol2/d/a"));
+    CHECK(m.list_children("/s")->empty());
+    CHECK(j.can_undo());
+}
+
 TEST_CASE("undo new folder removes it only while empty") {
     MemFs m;
     m.add_dir("/d");

@@ -111,6 +111,7 @@ private:
     int runMax_ = 1 << 20;  // cells drawn as one text run: 1 for fonts whose advance is not a whole number of pixels
     wxTimer blink_{this, wxWindow::NewControlId()};    // runs while the panel has the focus
     wxTimer repaint_{this, wxWindow::NewControlId()};  // one-shot: the repaint that was held back
+    wxTimer fitTimer_{this, wxWindow::NewControlId()};  // one-shot: applies the size once a drag settles
     bool cursorOn_ = true;
     std::uint64_t seenGeneration_ = ~std::uint64_t{0};
     std::string seenTitle_;

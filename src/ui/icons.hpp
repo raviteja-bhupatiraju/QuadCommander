@@ -9,7 +9,7 @@
 namespace qc::ui {
 
 // Names: back forward up refresh copy move delete new-folder new-file find paste undo home settings
-// folder file link exec drives. Unknown names give a generic file icon.
+// folder file link exec drives; overlay badges badge-link and badge-exec. Unknown names give a generic file icon.
 wxBitmapBundle icon_bundle(const std::string& name, const wxColour& ink);
 // Convenience: bitmap at `px` device pixels using the system text colour as ink.
 wxBitmap icon_bitmap(const std::string& name, int px);

@@ -70,6 +70,12 @@ wxBitmapBundle icon_bundle(const std::string& name, const wxColour& ink) {
         svg += "<path d='M5 1.5h9.5L20 7v15.5H5z' fill='#ffffff' stroke='#8a94a3' stroke-width='1.6' stroke-linejoin='round'/>"
                "<path d='M14.5 1.5V7H20' fill='#e6eaf0' stroke='#8a94a3' stroke-width='1.6' stroke-linejoin='round'/>"
                "<path d='M8.5 12h8M8.5 15.5h8M8.5 19h5' stroke='#b6beca' stroke-width='1.4' stroke-linecap='round'/>";
+    } else if (name == "badge-link" || name == "badge-exec") {
+        // Overlay badge: a disc in the window colour with an ink outline, so it reads on any icon and theme.
+        const std::string ink_hex = hex(ink);
+        svg += "<circle cx='12' cy='12' r='10.5' fill='" + hex(wxSystemSettings::GetColour(wxSYS_COLOUR_WINDOW)) + "' stroke='" + ink_hex + "' stroke-width='1.8'/>"
+               + (name == "badge-link" ? "<path d='M8 16L16 8M9.5 8H16v6.5' fill='none' stroke='" + ink_hex + "' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/>"
+                                       : "<path d='M10 7.5l6 4.5-6 4.5z' fill='" + ink_hex + "'/>");
     } else {
         const auto it = glyphs().find(name);
         std::string body = (it != glyphs().end()) ? it->second.body : "<path d='M6 3h8l5 5v13H6z'/>";
