@@ -1,5 +1,7 @@
 #include "perf.hpp"
 #include "main_frame.hpp"
+#include "app.hpp"
+#include "logging.hpp"
 #include "wx_all.hpp"
 
 #include <wx/artprov.h>
@@ -139,12 +141,15 @@ std::string accel_menu_text(const std::string& accel) {
 }
 }  // namespace
 
+// Safe mode starts from defaults and an empty favorites list: writing those back would wipe the user's files.
 void AppContext::save_settings() const {
+    if (cli.safeMode) { return; }
     if (auto ec = save_settings_file(settings_file(), settings)) {
         qc::log(LogLevel::Error, "saving settings failed: " + ec.message());
     }
 }
 void AppContext::save_favorites() const {
+    if (cli.safeMode) { return; }
     std::error_code ec;
     fs::create_directories(configDir, ec);
     if (auto e = write_file_atomic(favorites_file(), serialize_favorites(favorites))) {
@@ -315,7 +320,10 @@ MainFrame::MainFrame(AppContext& app, Session session)
             e.Skip();
         }
     });
-    Bind(wxEVT_MENU_OPEN, [this](wxMenuEvent& e) { refresh_dynamic_menus(); e.Skip(); });
+    Bind(wxEVT_MENU_OPEN, [this](wxMenuEvent& e) {  // only the menus with dynamic entries; rebuilding an open submenu would pull it away
+        if (const auto* m = e.GetMenu(); !m || m == goMenu_ || m == favMenu_ || m == workspaceMenu_) { refresh_dynamic_menus(); }
+        e.Skip();
+    });
     // Dynamic menu entries (drives, recent locations, favorites) use fixed id ranges.
     Bind(wxEVT_MENU, [this](wxCommandEvent& e) {
         const int id = e.GetId();
@@ -340,6 +348,7 @@ MainFrame::MainFrame(AppContext& app, Session session)
         if (const auto startup = savedWorkspaces_.startup(); e.CanVeto() && startup) {
             if (const auto i = workspaces_.find(*startup); i && !confirm_workspace_changes(*i)) { e.Veto(); return; }
         }
+        for (const auto& job : cancelFlags_) { job.second->store(true); }  // a job waiting on a conflict answer must not outlive the window
         save_session_now();
         app_.save_settings();
         app_.save_favorites();
@@ -400,6 +409,7 @@ MainFrame::MainFrame(AppContext& app, Session session)
 MainFrame::~MainFrame() {
     ui::perf::report();
     // Stop everything that can call back into the frame before its children disappear.
+    workspaceTimer_.Stop();
     dirtyTimer_.Stop();
     autosaveTimer_.Stop();
     volumeTimer_.Stop();
@@ -574,6 +584,8 @@ void MainFrame::register_commands() {
     add("app.settings", _("&Settings..."), "settings", "Ctrl+,", [this] {
         SettingsDialog dlg(this, app_, commands_);
         if (dlg.ShowModal() == wxID_OK) {
+            apply_theme(app_.settings.theme);  // before apply_settings: it reads the appearance
+            if (!std::getenv("QC_LOG_DEBUG")) { set_verbosity(static_cast<Verbosity>(static_cast<int>(app_.settings.logVerbosity))); }
             apply_settings();
             app_.save_settings();
             build_menus();
@@ -2137,15 +2149,17 @@ void MainFrame::update_watches() {
             watched_.erase(w);
         }
     }
+    bool allWatched = true;
     for (const auto& w : wanted) {
         if (watched_.contains(w)) { continue; }
         // Limits (inotify watches) or unsupported mounts fail here: fall back to refresh-on-focus.
         if (watcher_->Add(wxFileName::DirName(ui::wx_from_utf8(qc::to_utf8(w))), wxFSW_EVENT_CREATE | wxFSW_EVENT_DELETE | wxFSW_EVENT_RENAME | wxFSW_EVENT_MODIFY)) {
             watched_.insert(w);
         } else {
-            watchOk_ = false;
+            allWatched = false;
         }
     }
+    watchOk_ = allWatched;  // one unwatchable folder must not switch auto-refresh off for good
     SetStatusText(watchOk_ ? _("Auto-refresh") : _("Auto-refresh off"), 1);
 }
 

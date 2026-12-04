@@ -487,6 +487,22 @@ TEST_CASE("favorites text round trip and tolerant parsing") {
 
 // ---- command line ------------------------------------------------------------------------------
 
+TEST_CASE("command line ignores the macOS process serial number") {
+    const auto cl = parse_command_line({"-psn_0_12345", "/a"});
+    CHECK(cl.errors.empty());
+    CHECK(cl.paths == std::vector<std::string>{"/a"});
+}
+
+TEST_CASE("session: a window parked off screen is brought back, too many tabs are clamped") {
+    auto s = make_session(LayoutKind::Single);
+    s.window.x = s.window.y = -32000;
+    normalize(s);
+    CHECK(s.window.x > -30000);
+    CHECK(s.window.y > -30000);
+    const auto parsed = load_layout("[layout]\nkind=single\n[pane.0]\ntabs=300\n");
+    CHECK(parsed.session.panes[0].tabs.size() == 200);
+}
+
 TEST_CASE("command line parsing") {
     const auto cl = parse_command_line({"/a", "--layout", "my.layout", "--portable", "-v", "/b", "--new-instance", "--safe-mode", "--self-test"});
     CHECK(cl.paths == std::vector<std::string>{"/a", "/b"});

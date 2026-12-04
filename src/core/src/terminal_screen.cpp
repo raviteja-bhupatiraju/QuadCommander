@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <optional>
 #include <utility>
 
 namespace qc::term {
@@ -15,7 +16,7 @@ struct Range {
 constexpr Range kZeroWidth[] = {
     {0x0300, 0x036F}, {0x0483, 0x0489}, {0x0591, 0x05BD}, {0x05BF, 0x05BF}, {0x05C1, 0x05C2}, {0x05C4, 0x05C5},
     {0x0610, 0x061A}, {0x064B, 0x065F}, {0x0670, 0x0670}, {0x06D6, 0x06DC}, {0x06DF, 0x06E4}, {0x0E31, 0x0E31},
-    {0x0E34, 0x0E3A}, {0x0E47, 0x0E4E}, {0x1AB0, 0x1AFF}, {0x1DC0, 0x1DFF}, {0x200B, 0x200F}, {0x202A, 0x202E},
+    {0x0E34, 0x0E3A}, {0x0E47, 0x0E4E}, {0x1160, 0x11FF}, {0x1AB0, 0x1AFF}, {0x1DC0, 0x1DFF}, {0x200B, 0x200F}, {0x202A, 0x202E},
     {0x2060, 0x2064}, {0x20D0, 0x20FF}, {0xFE00, 0xFE0F}, {0xFE20, 0xFE2F}, {0xFEFF, 0xFEFF}, {0x1F3FB, 0x1F3FF},
     {0xE0000, 0xE007F}, {0xE0100, 0xE01EF},
 };
@@ -70,8 +71,8 @@ void append_utf8(std::string& out, char32_t cp) {
     }
 }
 
-std::vector<int> split_params(std::string_view s) {
-    std::vector<int> out;
+void split_params(std::string_view s, std::vector<int>& out) {
+    out.clear();
     int cur = -1;  // -1: empty (default)
     for (const char c : s) {
         if (c >= '0' && c <= '9') {
@@ -83,7 +84,6 @@ std::vector<int> split_params(std::string_view s) {
         }
     }
     out.push_back(cur);
-    return out;
 }
 
 }  // namespace
@@ -205,6 +205,8 @@ void Screen::feed(std::string_view bytes) {
                 intermediates_ += ch;
             } else if (b == 0x1B) {
                 state_ = State::Escape;
+            } else if (b == 0x18 || b == 0x1A) {  // CAN, SUB: abandon the sequence
+                state_ = State::Ground;
             } else if (b < 0x20) {
                 control(ch);
             }
@@ -240,7 +242,7 @@ void Screen::feed(std::string_view bytes) {
 void Screen::put(char32_t c) {
     if (lineDrawing_) { c = line_drawing(c); }
     lastPrinted_ = c;
-    const int w = char_width(c);
+    const int w = std::min(char_width(c), cols_);  // a one-column screen shows wide characters narrow
     if (w == 0) { return; }  // combining marks are not drawn on their own
     auto& rows = screen();
     if (pendingWrap_ && autowrap_) {
@@ -455,7 +457,8 @@ void Screen::reset() {
     cx_ = cy_ = 0;
     top_ = 0;
     bottom_ = rows_ - 1;
-    pendingWrap_ = insert_ = originMode_ = lineDrawing_ = appCursor_ = bracketedPaste_ = false;
+    pendingWrap_ = insert_ = originMode_ = lineDrawing_ = appCursor_ = bracketedPaste_ = mouseSgr_ = focusEvents_ = false;
+    mouseMode_ = 0;
     autowrap_ = cursorVisible_ = true;
     touch();
 }
@@ -463,8 +466,7 @@ void Screen::reset() {
 // ---- escape sequences -------------------------------------------------------------------------
 
 int Screen::param(std::size_t i, int fallback) const {
-    const auto p = split_params(params_);
-    return i < p.size() && p[i] > 0 ? p[i] : fallback;
+    return i < args_.size() && args_[i] > 0 ? args_[i] : fallback;
 }
 
 void Screen::escape(char final) {
@@ -496,6 +498,7 @@ void Screen::csi(char final) {
     const char lead = priv ? params_[0] : '\0';
     if (priv) { params_.erase(0, 1); }
     if (!intermediates_.empty()) { return; }  // DECSCUSR (cursor style) and the like: ignored
+    split_params(params_, args_);
     switch (final) {
     case 'A': move_to(cx_, cy_ - param(0, 1) - (originMode_ ? top_ : 0)); break;
     case 'B': case 'e': move_to(cx_, cy_ + param(0, 1) - (originMode_ ? top_ : 0)); break;
@@ -537,10 +540,23 @@ void Screen::csi(char final) {
     case 'u': if (lead == '\0') { restore_cursor(); } break;
     case 'n':
         if (lead == '\0' && param(0, 0) == 6) {  // cursor position report
-            replies_ += "\x1b[" + std::to_string(cy_ + 1) + ";" + std::to_string(cx_ + 1) + "R";
+            replies_ += "\x1b[" + std::to_string(cy_ + 1 - (originMode_ ? top_ : 0)) + ";" + std::to_string(cx_ + 1) + "R";
         } else if (lead == '\0' && param(0, 0) == 5) {
             replies_ += "\x1b[0n";  // status: OK
         }
+        break;
+    case 't':  // window operations: only the text area size report
+        if (lead == '\0' && param(0, 0) == 18) { replies_ += "\x1b[8;" + std::to_string(rows_) + ";" + std::to_string(cols_) + "t"; }
+        break;
+    case 'I':  // CHT
+        for (int n = param(0, 1); n-- > 0 && cx_ < cols_ - 1;) { cx_ = std::min((cx_ / 8 + 1) * 8, cols_ - 1); }
+        pendingWrap_ = false;
+        touch();
+        break;
+    case 'Z':  // CBT
+        for (int n = param(0, 1); n-- > 0 && cx_ > 0;) { cx_ = (cx_ - 1) / 8 * 8; }
+        pendingWrap_ = false;
+        touch();
         break;
     case 'c':
         if (lead == '\0' && param(0, 0) == 0) { replies_ += "\x1b[?1;2c"; }   // primary device attributes: VT100 with AVO
@@ -551,7 +567,7 @@ void Screen::csi(char final) {
 }
 
 void Screen::set_mode(bool on, bool priv) {
-    for (const int m : split_params(params_)) {
+    for (const int m : args_) {
         if (!priv) {
             if (m == 4) { insert_ = on; }  // IRM; the other ANSI modes are not used by programs today
             continue;
@@ -561,6 +577,10 @@ void Screen::set_mode(bool on, bool priv) {
         case 6: originMode_ = on; move_to(0, 0); break;
         case 7: autowrap_ = on; if (!on) { pendingWrap_ = false; } break;
         case 25: cursorVisible_ = on; break;
+        case 1000: case 1002: case 1003: mouseMode_ = on ? m : mouseMode_ == m ? 0 : mouseMode_; break;
+        case 1004: focusEvents_ = on; break;
+        case 1006: mouseSgr_ = on; break;
+        case 1048: if (on) { save_cursor(); } else { restore_cursor(); } break;
         case 2004: bracketedPaste_ = on; break;
         case 47: case 1047: case 1049:
             if (on != alt_) {
@@ -575,7 +595,7 @@ void Screen::set_mode(bool on, bool priv) {
                 bottom_ = rows_ - 1;
             }
             break;
-        default: break;  // mouse reporting and others: accepted and ignored
+        default: break;  // others: accepted and ignored
         }
     }
     touch();
@@ -584,9 +604,14 @@ void Screen::set_mode(bool on, bool priv) {
 // SGR parameters are ';'-separated groups; ':' joins the sub-parameters of one group ("4:3" is a curly
 // underline, "38:2::r:g:b" a colour). A group's sub-parameters belong to it: they are not codes of their own.
 void Screen::sgr() {
-    std::vector<std::vector<int>> groups(1);
+    auto& groups = sgr_;
+    groups.assign(1, SgrGroup{});
     int cur = -1;
-    const auto flush = [&] { groups.back().push_back(cur); cur = -1; };
+    const auto flush = [&] {
+        auto& g = groups.back();
+        if (g.n < 6) { g.v[static_cast<std::size_t>(g.n++)] = cur; }
+        cur = -1;
+    };
     for (const char c : params_) {
         if (c >= '0' && c <= '9') {
             cur = (cur < 0 ? 0 : cur) * 10 + (c - '0');
@@ -604,15 +629,15 @@ void Screen::sgr() {
     // Returns the colour, or nothing if it is malformed; `i` is moved past what was used.
     const auto colour = [&](std::size_t& i) -> std::optional<Color> {
         const auto& g = groups[i];
-        if (g.size() > 1) {  // colon form
-            if (g[1] == 5 && g.size() > 2) { return Color::indexed(byte(g[2])); }
-            if (g[1] == 2 && g.size() >= 5) {
-                const std::size_t at = g.size() >= 6 ? g.size() - 3 : 2;  // skip the empty colour-space field
-                return Color::rgb(byte(g[at]), byte(g[at + 1]), byte(g[at + 2]));
+        if (g.n > 1) {  // colon form
+            if (g.v[1] == 5 && g.n > 2) { return Color::indexed(byte(g.v[2])); }
+            if (g.v[1] == 2 && g.n >= 5) {
+                const auto at = static_cast<std::size_t>(g.n >= 6 ? g.n - 3 : 2);  // skip the empty colour-space field
+                return Color::rgb(byte(g.v[at]), byte(g.v[at + 1]), byte(g.v[at + 2]));
             }
             return std::nullopt;
         }
-        const auto next = [&](std::size_t k) { return i + k < groups.size() ? groups[i + k][0] : -1; };
+        const auto next = [&](std::size_t k) { return i + k < groups.size() ? groups[i + k].v[0] : -1; };
         if (next(1) == 5 && i + 2 < groups.size()) {
             const Color c = Color::indexed(byte(next(2)));
             i += 2;
@@ -626,13 +651,13 @@ void Screen::sgr() {
         return std::nullopt;
     };
     for (std::size_t i = 0; i < groups.size(); ++i) {
-        const int v = groups[i][0] < 0 ? 0 : groups[i][0];
+        const int v = std::max(groups[i].v[0], 0);
         switch (v) {
         case 0: attr_ = {}; break;
         case 1: attr_.bold = true; break;
         case 2: attr_.faint = true; break;
         case 3: attr_.italic = true; break;
-        case 4: attr_.underline = groups[i].size() < 2 || groups[i][1] != 0; break;  // "4:0" turns it off, "4:3" is a curly one
+        case 4: attr_.underline = groups[i].n < 2 || groups[i].v[1] != 0; break;  // "4:0" turns it off, "4:3" is a curly one
         case 7: attr_.inverse = true; break;
         case 8: attr_.hidden = true; break;
         case 9: attr_.strike = true; break;
@@ -742,7 +767,8 @@ std::string Screen::text(std::uint64_t a, int ca, std::uint64_t b, int cb) const
     b = std::min(b, last);
     for (std::uint64_t n = a; n <= b; ++n) {
         const auto& row = line(n);
-        const int from = n == a ? ca : 0;
+        int from = n == a ? ca : 0;
+        if (from > 0 && from < static_cast<int>(row.cells.size()) && row.cells[static_cast<std::size_t>(from)].width == 0) { --from; }  // the right half of a wide character
         const int to = n == b ? cb : static_cast<int>(row.cells.size()) - 1;
         std::string part;
         for (int x = std::max(from, 0); x <= to && x < static_cast<int>(row.cells.size()); ++x) {
@@ -802,7 +828,7 @@ std::string encode_char(char32_t c, Mods m) {
         if (c >= U'a' && c <= U'z') { c -= 32; }
         if (c >= U'@' && c <= U'_') { return std::string(1, static_cast<char>(c - U'@')); }  // ^@ .. ^_
         if (c == U' ' || c == U'2') { return std::string(1, '\0'); }
-        if (c == U'/') { return "\x1f"; }
+        if (c == U'/' || c == U'-') { return "\x1f"; }
         if (c == U'?') { return "\x7f"; }
         return {};
     }
@@ -813,6 +839,15 @@ std::string encode_char(char32_t c, Mods m) {
     }
     append_utf8(out, c);
     return out;
+}
+
+std::string encode_mouse(int button, bool release, bool motion, Mods m, int col, int row, bool sgr) {
+    const int code = (release && !sgr ? 3 : button) + (m.shift ? 4 : 0) + (m.alt ? 8 : 0) + (m.ctrl ? 16 : 0) + (motion ? 32 : 0);
+    if (sgr) {
+        return "\x1b[<" + std::to_string(code) + ";" + std::to_string(col + 1) + ";" + std::to_string(row + 1) + (release ? 'm' : 'M');
+    }
+    if (col > 222 || row > 222) { return {}; }
+    return std::string("\x1b[M") + static_cast<char>(32 + code) + static_cast<char>(33 + col) + static_cast<char>(33 + row);
 }
 
 std::string encode_paste(std::string_view text, bool bracketed) {

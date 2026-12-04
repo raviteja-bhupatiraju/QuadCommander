@@ -78,6 +78,10 @@ private:
     void scroll_view(int lines);  // positive: back into the scrollback
     void on_char_hook(wxKeyEvent& e);
     void on_char(wxKeyEvent& e);
+    // Mouse events go to the program while it asked for them (Shift keeps them for selecting).
+    bool report_mouse(const wxMouseEvent& e, int button, bool release, bool motion);
+    bool mouse_down(const wxMouseEvent& e, int button);
+    bool mouse_up(const wxMouseEvent& e, int button);
 
     std::string launch_;
     wxString label_;
@@ -95,6 +99,8 @@ private:
     std::optional<std::uint64_t> viewTop_;  // scrolled back: first line shown; nullopt: follow the end
     std::optional<Pos> selA_, selB_;        // selection anchor and end
     bool selecting_ = false;
+    int mouseButton_ = -1;  // button held while the program receives mouse reports
+    int wheelAccum_ = 0;    // wheel rotation not yet worth a step (precision touchpads)
     std::chrono::steady_clock::time_point startedAt_;  // for the start-up timing in the log
     bool firstOutputLogged_ = false;
 };

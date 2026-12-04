@@ -10,6 +10,7 @@
 #include <process.h>
 #define QC_GETPID _getpid
 #else
+#include <fcntl.h>
 #include <unistd.h>
 #define QC_GETPID getpid
 #endif
@@ -38,7 +39,12 @@ std::expected<std::string, std::error_code> read_text_file(const fs::path& p) {
     return text;
 }
 
-std::error_code write_file_atomic(const fs::path& path, std::string_view text) {
+std::error_code write_file_atomic(const fs::path& target, std::string_view text) {
+    // A symlinked file (settings kept in a dotfiles repository) is updated in place of its target,
+    // not replaced by a regular file.
+    std::error_code ignored;
+    fs::path path = fs::is_symlink(target, ignored) ? fs::weakly_canonical(target, ignored) : target;
+    if (path.empty()) { path = target; }
     // Process id and counter: two running instances never share a temporary name. The name is built
     // from the path (not through .string(), which is lossy for non-ASCII names on Windows).
     fs::path tmpName = ".";
@@ -61,6 +67,12 @@ std::error_code write_file_atomic(const fs::path& path, std::string_view text) {
             return ec;
         }
     }
+#ifndef _WIN32
+    if (const int fd = ::open(tmp.c_str(), O_RDONLY); fd >= 0) {  // data on disk before the rename: a crash must not leave an empty file
+        ::fsync(fd);
+        ::close(fd);
+    }
+#endif
     std::error_code ec;
     // Atomic replace on POSIX; MoveFileEx(REPLACE_EXISTING) on Windows, where a virus scanner or the
     // indexer can briefly hold the target open: a few retries ride that out.

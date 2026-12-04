@@ -31,7 +31,7 @@ public:
     bool OnDropFiles(wxCoord x, wxCoord y, const wxArrayString& names) override {
         int flags = 0;
         const auto item = t_.HitTest(wxPoint(x, y), flags);
-        t_.SetItemDropHighlight(item, false);
+        clear();
         auto* n = item.IsOk() ? t_.node(item) : nullptr;
         if (!n || !t_.onDropFiles) {
             return false;
@@ -54,22 +54,22 @@ public:
             if (item.IsOk()) {
                 t_.SetItemDropHighlight(item, true);
                 // Spring-loaded folder: hovering expands it after a short delay.
-                const auto id = item;
-                t_.CallAfter([] {});
                 springTimer_.Start(700, wxTIMER_ONE_SHOT);
-                springItem_ = id;
+                springItem_ = item;
             }
         }
         return item.IsOk() ? drop_effect(def) : wxDragNone;
     }
-    void OnLeave() override {
+    void OnLeave() override { clear(); }
+
+private:
+    void clear() {
+        springTimer_.Stop();
         if (last_.IsOk()) {
             t_.SetItemDropHighlight(last_, false);
         }
         last_ = wxTreeItemId();
     }
-
-private:
     struct SpringTimer : wxTimer {
         TreeDropTarget* owner = nullptr;
         void Notify() override {
@@ -139,6 +139,7 @@ wxTreeItemId FolderTree::add_node(const wxTreeItemId& parent, const wxString& la
 void FolderTree::set_roots(const std::vector<Root>& roots) {
     Freeze();
     suppressSelect_ = true;  // deleting the selected item must not navigate the active pane
+    ++token_;  // listings still on their way belong to items that are gone
     DeleteChildren(GetRootItem());
     for (const auto& r : roots) {
         add_node(GetRootItem(), r.label, r.path);
@@ -180,6 +181,7 @@ void FolderTree::load_children(const wxTreeItemId& id) {
     const auto post = ctx_.post;
     const auto weak = alive_.token();
     const bool showHidden = ctx_.showHidden;
+    const auto token = token_;
     ctx_.pool->submit([=, this] {
         auto interner = std::make_shared<StringInterner>();
         DirListing listing(interner);
@@ -194,7 +196,7 @@ void FolderTree::load_children(const wxTreeItemId& id) {
             return qc::natural_compare(a, b, false) < 0;
         });
         post([=, this] {
-            if (weak.expired() || !id.IsOk()) {
+            if (weak.expired() || token != token_ || !id.IsOk()) {
                 return;
             }
             auto* nn = node(id);

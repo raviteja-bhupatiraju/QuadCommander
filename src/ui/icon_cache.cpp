@@ -30,16 +30,16 @@ int IconCache::add_bitmap(const wxBitmap& bmp) {
     return list_.Add(b);
 }
 
-int IconCache::index_for_ext(const std::string& ext) {
+int IconCache::index_for_ext(std::string_view ext) {
     if (ext.empty() || !enabled_) {
         return File;
     }
     if (const auto it = byExt_.find(ext); it != byExt_.end()) {
         return it->second;
     }
-    byExt_[ext] = File;  // placeholder so the lookup is scheduled once
     if (byExt_.size() < kMaxExtIcons) {
-        pending_.push_back(ext);
+        byExt_.emplace(ext, File);  // placeholder so the lookup is scheduled once
+        pending_.emplace_back(ext);
     }
     return File;
 }

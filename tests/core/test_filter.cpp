@@ -28,6 +28,10 @@ TEST_CASE("wildcards with several patterns") {
     CHECK_FALSE(q.matches("file12.txt"));
 }
 
+TEST_CASE("*.* matches names without a dot") {
+    CHECK(Filter(FilterMode::Wildcard, "*.*").matches("README"));
+}
+
 TEST_CASE("glob_match edge cases") {
     CHECK(qc::glob_match("*", ""));
     CHECK(qc::glob_match("a*b*c", "aXXbYYc"));

@@ -105,8 +105,9 @@ bool is_same_or_descendant(const fs::path& parent, const fs::path& child) {
 
 std::vector<Crumb> breadcrumbs(const fs::path& p) {
     std::vector<Crumb> out;
-    fs::path acc;
-    for (const auto& part : p.lexically_normal()) {
+    const auto norm = p.lexically_normal();
+    fs::path acc = norm.root_path();  // the root has its own button; "C:" alone would mean the drive's current folder
+    for (const auto& part : norm.relative_path()) {
         if (part.empty()) {
             continue;
         }

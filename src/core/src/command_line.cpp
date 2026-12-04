@@ -11,6 +11,8 @@ CommandLine parse_command_line(const std::vector<std::string>& args) {
         const std::string_view a = args[i];
         if (optionsEnded || a.empty() || a == "-" || (a[0] != '-' && a != "/?")) {
             cl.paths.emplace_back(a);
+        } else if (a.starts_with("-psn_")) {
+            continue;  // macOS adds a process serial number when launching from Finder
         } else if (a == "--") {
             optionsEnded = true;
         } else if (a == "--new-instance") {

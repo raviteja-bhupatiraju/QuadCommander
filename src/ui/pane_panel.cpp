@@ -1107,14 +1107,10 @@ void PanePanel::dock_tab(int index, int direction) {
 }
 
 void PanePanel::duplicate_tab(int index) {
-    if (auto* p = page_at(index)) {
+    if (const auto* p = page_at(index)) {  // beside the original, with its view mode and filter
         auto ts = tab_state(p);
         ts.locked = false;
-        auto* page = make_page(ts);
-        tabs_->AddPage(page, "", true);
-        page->model->navigate(ts.path);
-        update_title(page);
-        host_.pane_changed();
+        open_tab_state(std::move(ts), true, index + 1);
     }
 }
 
@@ -1130,13 +1126,9 @@ void PanePanel::reopen_closed_tab() {
     if (closed_.empty()) {
         return;
     }
-    const auto ts = closed_.front();
+    auto ts = std::move(closed_.front());
     closed_.pop_front();
-    auto* page = make_page(ts);
-    tabs_->AddPage(page, "", true);
-    page->model->navigate(ts.path);
-    update_title(page);
-    host_.pane_changed();
+    open_tab_state(std::move(ts));
 }
 
 void PanePanel::next_tab(int delta) {
@@ -1184,7 +1176,7 @@ void PanePanel::sync_chrome() {
         b->Enable(isFiles);
     }
     if (!page) {
-        status_->SetLabel(tabs_->GetPageCount() ? "" : "");
+        status_->SetLabel("");
         return;
     }
     auto& m = *page->model;
@@ -1243,9 +1235,10 @@ void PanePanel::update_status() {
     if (!page->notice.empty()) {
         s = page->notice + "  |  " + s;  // first: the label is cut at the end when the pane is narrow
     }
-    status_->SetLabel(s);
+    if (status_->GetLabel() != s) { status_->SetLabel(s); }  // runs for every batch of a loading folder
     // The volume's free space is a property of the drive, not of this folder: a tooltip, not the line.
-    status_->SetToolTip(space_ ? wxString::Format(_("%s free on this drive"), human_size(static_cast<std::int64_t>(space_->available))) : wxString());
+    const wxString tip = space_ ? wxString::Format(_("%s free on this drive"), human_size(static_cast<std::int64_t>(space_->available))) : wxString();
+    if (status_->GetToolTipText() != tip) { status_->SetToolTip(tip); }
 }
 
 void PanePanel::apply_filter_from_controls() {

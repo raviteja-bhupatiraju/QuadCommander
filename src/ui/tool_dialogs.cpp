@@ -37,7 +37,7 @@ PropertiesDialog::PropertiesDialog(wxWindow* parent, ViewContext& ctx, IPlatform
     const auto row = [&](const wxString& k, const wxString& v) {
         grid->Add(new wxStaticText(this, wxID_ANY, k), 0, wxALIGN_TOP);
         auto* t = new wxStaticText(this, wxID_ANY, v);
-        t->Wrap(320);
+        t->Wrap(FromDIP(320));
         grid->Add(t, 1, wxEXPAND);
         return t;
     };
@@ -149,7 +149,7 @@ BatchRenameDialog::BatchRenameDialog(wxWindow* parent, std::vector<RenameItem> i
     for (auto* w : std::vector<wxWindow*>{regex_, caseSens_, keepExt_, caseMode_}) {
         opts->Add(w, 0, wxRIGHT | wxALIGN_CENTER_VERTICAL, 10);
     }
-    start_ = new wxSpinCtrl(this, wxID_ANY, "1", wxDefaultPosition, wxSize(80, -1), wxSP_ARROW_KEYS, 0, 1000000, 1);
+    start_ = new wxSpinCtrl(this, wxID_ANY, "1", wxDefaultPosition, FromDIP(wxSize(80, -1)), wxSP_ARROW_KEYS, 0, 1000000, 1);
     step_ = new wxSpinCtrl(this, wxID_ANY, "1", wxDefaultPosition, FromDIP(wxSize(70, -1)), wxSP_ARROW_KEYS, 1, 10000, 1);
     width_ = new wxSpinCtrl(this, wxID_ANY, "1", wxDefaultPosition, FromDIP(wxSize(70, -1)), wxSP_ARROW_KEYS, 1, 12, 1);
     auto* ctr = new wxBoxSizer(wxHORIZONTAL);

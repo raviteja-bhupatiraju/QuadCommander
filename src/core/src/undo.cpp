@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <set>
 
+#include "qc/path_util.hpp"
+
 namespace qc {
 namespace fs = std::filesystem;
 
@@ -39,7 +41,7 @@ void UndoJournal::push(Entry e) {
 }
 
 void UndoJournal::record_rename(IFileSystem& fsys, const fs::path& from, const fs::path& to) {
-    push({Type::Move, "Rename " + from.filename().string(), {snapshot(fsys, from, to)}});
+    push({Type::Move, "Rename " + to_utf8(from.filename()), {snapshot(fsys, from, to)}});
 }
 
 void UndoJournal::record_move(IFileSystem& fsys, const std::vector<Move>& moves) {
@@ -65,7 +67,7 @@ void UndoJournal::record_batch_rename(IFileSystem& fsys, const std::vector<Move>
 }
 
 void UndoJournal::record_new_folder(IFileSystem& fsys, const fs::path& folder) {
-    push({Type::NewFolder, "New folder " + folder.filename().string(), {snapshot(fsys, {}, folder)}});
+    push({Type::NewFolder, "New folder " + to_utf8(folder.filename()), {snapshot(fsys, {}, folder)}});
 }
 
 void UndoJournal::record_copy(IFileSystem& fsys, const std::vector<fs::path>& created) {

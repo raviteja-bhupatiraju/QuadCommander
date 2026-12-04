@@ -33,6 +33,7 @@ struct Entry {
     std::uint16_t ext = 0;  // interned lower-case extension without the dot; 0 = none
 
     bool is_dir() const noexcept { return flags & kDir; }
+    bool operator==(const Entry&) const = default;
 };
 
 // Thread-safe string table. Ids are stable; id 0 is the empty string.
@@ -72,6 +73,8 @@ public:
         entries_[i].size = bytes;
         entries_[i].flags |= kSizeKnown;
     }
+    // Same names and attributes in the same order (a refresh that found nothing new).
+    bool operator==(const DirListing& o) const { return arena_ == o.arena_ && entries_ == o.entries_; }
     void clear();
     void reserve(std::size_t n) { entries_.reserve(n); }
 

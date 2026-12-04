@@ -9,6 +9,7 @@
 #include <deque>
 #include <functional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 
 namespace qc::ui {
@@ -22,7 +23,7 @@ public:
     int size_px() const noexcept { return sizePx_; }
 
     // Index for an extension now (generic until resolved); schedules a lookup if unknown.
-    int index_for_ext(const std::string& ext);
+    int index_for_ext(std::string_view ext);
     // Resolves up to `budget` pending extensions. Returns true if any icon was added.
     bool process_pending(int budget);
     bool has_pending() const { return !pending_.empty(); }
@@ -33,7 +34,11 @@ private:
     wxImageList list_;
     int sizePx_;
     bool enabled_ = true;
-    std::unordered_map<std::string, int> byExt_;
+    struct ExtHash {
+        using is_transparent = void;
+        std::size_t operator()(std::string_view s) const noexcept { return std::hash<std::string_view>{}(s); }
+    };
+    std::unordered_map<std::string, int, ExtHash, std::equal_to<>> byExt_;  // looked up by view: no per-row string
     std::deque<std::string> pending_;
     static constexpr std::size_t kMaxExtIcons = 400;
 };

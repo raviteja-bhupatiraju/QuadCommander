@@ -12,6 +12,7 @@
 #include <set>
 
 #include "format.hpp"
+#include "qc/natural.hpp"
 #include "qc/path_util.hpp"
 
 namespace qc::ui {
@@ -36,6 +37,8 @@ std::string expand(const wxString& text) {
         return std::string(v);
     });
 }
+
+bool by_name(const std::string& a, const std::string& b) { return qc::natural_compare(a, b, false) < 0; }
 }  // namespace
 
 // Completer: answers only from the worker-filled cache, so typing never touches the disk.
@@ -191,7 +194,7 @@ void AddressBar::show_siblings(const fs::path& folder, wxWindow* anchor) {
                 names->emplace_back(listing->name(i));
             }
         }
-        std::ranges::sort(*names);
+        std::ranges::sort(*names, by_name);
         post([=, this] {
             if (self.expired()) {
                 return;
@@ -232,13 +235,17 @@ void AddressBar::request_completion_dir(const fs::path& dir) {
                 names.emplace_back(listing.name(i));
             }
         }
-        std::ranges::sort(names);
+        std::ranges::sort(names, by_name);
         std::lock_guard lock(cache->mu);
         cache->dirs[dir] = std::move(names);
     });
 }
 
 void AddressBar::begin_edit() {
+    {
+        std::lock_guard lock(cache_->mu);
+        cache_->dirs.clear();  // folders made since the last edit must complete too
+    }
     crumbs_->Hide();
     edit_->Show();
     edit_->SetValue(wx_from_utf8(qc::to_utf8(path_)));

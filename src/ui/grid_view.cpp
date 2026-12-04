@@ -9,6 +9,7 @@
 #include <wx/utils.h>
 
 #include <algorithm>
+#include <cstdlib>
 
 #include "drop_util.hpp"
 #include "format.hpp"
@@ -56,7 +57,7 @@ GridView::GridView(wxWindow* parent, std::shared_ptr<PaneModel> model, ViewConte
     Bind(wxEVT_PAINT, [this](wxPaintEvent&) { paint(); });
     Bind(wxEVT_SIZE, [this](wxSizeEvent& e) { relayout(); e.Skip(); });
     for (auto ev : {wxEVT_LEFT_DOWN, wxEVT_LEFT_DCLICK, wxEVT_MIDDLE_DOWN, wxEVT_MOUSEWHEEL,
-                    wxEVT_RIGHT_DOWN, wxEVT_AUX1_DOWN, wxEVT_AUX2_DOWN}) {
+                    wxEVT_RIGHT_DOWN, wxEVT_AUX1_DOWN, wxEVT_AUX2_DOWN, wxEVT_LEFT_UP, wxEVT_MOTION}) {
         Bind(ev, &GridView::on_mouse, this);
     }
     Bind(wxEVT_CHAR_HOOK, &GridView::on_key, this);
@@ -70,11 +71,12 @@ GridView::GridView(wxWindow* parent, std::shared_ptr<PaneModel> model, ViewConte
     Bind(wxEVT_KILL_FOCUS, [this](wxFocusEvent& e) { Refresh(false); e.Skip(); });
     Bind(wxEVT_CONTEXT_MENU, [this](wxContextMenuEvent& e) {
         auto pos = e.GetPosition();
-        if (pos == wxDefaultPosition) {
-            pos = ClientToScreen(wxPoint(20, 20));
+        if (pos == wxDefaultPosition) {  // keyboard: at the focused item
+            const auto f = focused_row();
+            pos = ClientToScreen(f ? CalcScrolledPosition(cell_rect(*f).GetTopLeft()) + wxPoint(20, 20) : wxPoint(20, 20));
         }
         if (onContextMenu) {
-            onContextMenu(pos, hit(ScreenToClient(pos)) >= 0);
+            onContextMenu(pos, hit(CalcUnscrolledPosition(ScreenToClient(pos))) >= 0);
         }
     });
     class Drop : public wxFileDropTarget {
@@ -157,7 +159,6 @@ void GridView::on_rows_reset() {
             focus_ = static_cast<long>(*r);
         }
     }
-    requested_.clear();
     relayout();
 }
 
@@ -207,13 +208,15 @@ wxBitmap GridView::icon_for(std::size_t row, int px) {
     return bmp;
 }
 
-void GridView::request_thumb(std::size_t row) {
-    const Entry& e = model_->entry(row);
-    if (e.is_dir() || !is_image_ext(model_->ext(row))) {
-        return;
-    }
-    const auto path = qc::to_utf8(model_->path_of(row));
-    const std::string key = path + "|" + std::to_string(e.mtime) + "|" + std::to_string(iconPx_);
+bool GridView::thumbable(std::size_t row) const { return !model_->entry(row).is_dir() && is_image_ext(model_->ext(row)); }
+
+std::string GridView::thumb_key(std::size_t row, int px) const {
+    return qc::to_utf8(model_->path_of(row)) + '|' + std::to_string(model_->entry(row).mtime) + '|' + std::to_string(px);
+}
+
+// `requested_` holds the keys being decoded and those that failed (not retried); a decoded thumbnail lives in
+// the cache, so one evicted from it, or skipped by a worker after scrolling away, is requested again when seen.
+void GridView::request_thumb(std::size_t row, const std::string& key, int px) {
     {
         std::lock_guard lock(wanted_->mu);
         wanted_->keys.insert(key);
@@ -221,15 +224,16 @@ void GridView::request_thumb(std::size_t row) {
     if (!requested_.insert(key).second) {
         return;
     }
-    const int px = iconPx_;
+    const auto path = qc::to_utf8(model_->path_of(row));
     const auto wanted = wanted_;
     const auto post = ctx_.post;
     const auto weak = alive_.token();
     ctx_.pool->submit([=, this] {
         {
             std::lock_guard lock(wanted->mu);
-            if (!wanted->keys.contains(key)) {
-                return;  // scrolled out of view before a worker got to it
+            if (!wanted->keys.contains(key)) {  // scrolled out of view before a worker got to it
+                post([=, this] { if (!weak.expired()) { requested_.erase(key); } });
+                return;
             }
         }
         wxImage img;
@@ -247,6 +251,7 @@ void GridView::request_thumb(std::size_t row) {
             if (weak.expired() || !raw->ok()) {
                 return;
             }
+            requested_.erase(key);
             thumbs_.put(key, wxBitmap(raw->to_image()));
             Refresh(false);
         });
@@ -269,10 +274,7 @@ void GridView::paint() {
     const int lastRow = (top + GetClientSize().y) / g.cellH + 1;
     const std::size_t first = static_cast<std::size_t>(firstRow * g.cols);
     const std::size_t last = std::min(model_->row_count(), static_cast<std::size_t>((lastRow + 1) * g.cols));
-    if (mode_ == ViewMode::Thumbnails) {
-        std::lock_guard lock(wanted_->mu);
-        wanted_->keys.clear();  // rebuilt below for the cells actually on screen
-    }
+    std::unordered_set<std::string> missing;  // thumbnails the cells on screen still wait for
     const bool focused = HasFocus();
     const auto fg = wxSystemSettings::GetColour(wxSYS_COLOUR_LISTBOXTEXT);
     const auto selBg = wxSystemSettings::GetColour(focused ? wxSYS_COLOUR_HIGHLIGHT : wxSYS_COLOUR_BTNSHADOW);
@@ -308,7 +310,7 @@ void GridView::paint() {
         if (mode_ == ViewMode::List) {
             const int sz = ctx_.icons->size_px();
             const int idx = model_->entry(row).is_dir() ? IconCache::Folder
-                            : ctx_.icons->index_for_ext(std::string(model_->ext(row)));
+                            : ctx_.icons->index_for_ext(model_->ext(row));
             ctx_.icons->list()->Draw(idx, dc, r.x + 4, r.y + (r.height - sz) / 2, wxIMAGELIST_DRAW_TRANSPARENT);
             dc.SetClippingRegion(r.x + sz + 8, r.y, r.width - sz - 10, r.height);
             dc.DrawText(name, r.x + sz + 8, r.y + (r.height - dc.GetCharHeight()) / 2);
@@ -316,13 +318,13 @@ void GridView::paint() {
         } else {
             const int px = FromDIP(iconPx_);
             wxBitmap bmp;
-            if (mode_ == ViewMode::Thumbnails) {
-                request_thumb(row);
-                const Entry& e = model_->entry(row);
-                const std::string key = qc::to_utf8(model_->path_of(row)) + "|" + std::to_string(e.mtime) + "|" +
-                                        std::to_string(iconPx_);
+            if (mode_ == ViewMode::Thumbnails && thumbable(row)) {
+                auto key = thumb_key(row, px);
                 if (const auto* t = thumbs_.find(key)) {
                     bmp = *t;
+                } else {
+                    request_thumb(row, key, px);
+                    missing.insert(std::move(key));
                 }
             }
             if (!bmp.IsOk()) {
@@ -349,6 +351,10 @@ void GridView::paint() {
             }
         }
     }
+    if (mode_ == ViewMode::Thumbnails) {
+        std::lock_guard lock(wanted_->mu);
+        wanted_->keys = std::move(missing);  // workers skip anything that scrolled out of view
+    }
 }
 
 void GridView::on_mouse(wxMouseEvent& e) {
@@ -365,7 +371,26 @@ void GridView::on_mouse(wxMouseEvent& e) {
         e.Skip();
         return;
     }
+    if (type == wxEVT_MOTION) {
+        const wxPoint d = e.GetPosition() - pressAt_;
+        if (pressRow_ >= 0 && e.LeftIsDown() && std::max(std::abs(d.x), std::abs(d.y)) > FromDIP(5)) {
+            pressRow_ = -1;
+            begin_drag();
+        } else {
+            e.Skip();
+        }
+        return;
+    }
+    if (type == wxEVT_LEFT_UP) {  // a plain click on one of several selected items narrows the selection to it
+        if (pressRow_ >= 0 && model_->selected_count() > 1) {
+            model_->select_only(static_cast<std::size_t>(pressRow_));
+        }
+        pressRow_ = -1;
+        e.Skip();
+        return;
+    }
     SetFocus();
+    pressRow_ = -1;  // a release outside the window never arrived
     const long row = hit(CalcUnscrolledPosition(e.GetPosition()));
     if (type == wxEVT_MIDDLE_DOWN) {
         if (row >= 0 && model_->entry(static_cast<std::size_t>(row)).is_dir() && onOpenInNewTab) {
@@ -404,8 +429,23 @@ void GridView::on_mouse(wxMouseEvent& e) {
             model_->select_only(r);
         }
         anchor_ = row;
+        pressRow_ = row;  // may become a drag of the selection, or a click that narrows it
+        pressAt_ = e.GetPosition();
     }
     focus_row(r);
+}
+
+void GridView::begin_drag() {
+    const auto paths = model_->selected_paths();
+    if (paths.empty()) {
+        return;
+    }
+    wxFileDataObject data;
+    for (const auto& p : paths) {
+        data.AddFile(wx_from_utf8(qc::to_utf8(p)));
+    }
+    wxDropSource source(data, this);
+    source.DoDragDrop(wxDrag_AllowMove);  // the drop target performs the copy or move itself
 }
 
 void GridView::on_key(wxKeyEvent& e) {

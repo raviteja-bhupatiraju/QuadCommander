@@ -99,8 +99,15 @@ std::string expand_pattern(const std::string& pat, const std::string& base, cons
 }
 
 bool invalid_name(const std::string& n) {
-    return n.find('/') != std::string::npos || n.find('\\') != std::string::npos ||
-           n.find('\0') != std::string::npos || n == "." || n == "..";
+    if (n.find('/') != std::string::npos || n.find('\\') != std::string::npos ||
+        n.find('\0') != std::string::npos || n == "." || n == "..") {
+        return true;
+    }
+#ifdef _WIN32
+    return n.find_first_of("<>:\"|?*") != std::string::npos || n.back() == '.' || n.back() == ' ';
+#else
+    return false;
+#endif
 }
 
 }  // namespace
@@ -214,7 +221,7 @@ std::vector<RenameStep> plan_rename_steps(const std::vector<RenamePreviewRow>& r
         }
         if (olds.contains(name_key(r.newName, nameCase))) {
             // Target is another item's current name: park this one under a temporary name first.
-            std::string tmp = r.oldName + ".qc-tmp-" + std::to_string(n++);
+            std::string tmp = ".qc-tmp-" + std::to_string(n++);  // short: a long old name would overflow NAME_MAX
             first.push_back({r.oldName, tmp});
             second.push_back({tmp, r.newName});
         } else {

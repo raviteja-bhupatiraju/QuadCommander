@@ -106,8 +106,10 @@ void ProgressPanel::refresh() {
         }
         any = true;
         const auto& p = j.progress;
-        const int gauge = p.bytesTotal ? static_cast<int>(1000.0 * static_cast<double>(p.bytesDone) / static_cast<double>(p.bytesTotal))
-                                       : (finished ? 1000 : 0);
+        const bool byBytes = p.bytesTotal > 0;  // deletes and renames move no bytes: count items instead
+        const double done = static_cast<double>(byBytes ? p.bytesDone : p.filesDone);
+        const double total = static_cast<double>(byBytes ? p.bytesTotal : p.filesTotal);
+        const int gauge = total > 0 ? static_cast<int>(1000.0 * done / total) : (finished ? 1000 : 0);
         if (gauge != r.lastGauge) { r.gauge->SetValue(gauge); r.lastGauge = gauge; }
         wxString d;
         switch (j.state) {
@@ -118,8 +120,10 @@ void ProgressPanel::refresh() {
         case JobState::CompletedWithErrors: d = wxString::Format(_("%llu failed, %llu skipped"),
                                                                  static_cast<unsigned long long>(p.failed), static_cast<unsigned long long>(p.skipped)); break;
         case JobState::Running:
-            d = wxString::Format(_("%s/s, ETA %s  %s"), human_size(static_cast<std::int64_t>(p.bytesPerSecond)),
-                                 eta_text(p.etaSeconds), wx_from_utf8(qc::to_utf8(p.current.filename())));
+            d = byBytes ? wxString::Format(_("%s/s, ETA %s  %s"), human_size(static_cast<std::int64_t>(p.bytesPerSecond)),
+                                           eta_text(p.etaSeconds), wx_from_utf8(qc::to_utf8(p.current.filename())))
+                        : wxString::Format(_("%llu of %llu items  %s"), static_cast<unsigned long long>(p.filesDone),
+                                           static_cast<unsigned long long>(p.filesTotal), wx_from_utf8(qc::to_utf8(p.current.filename())));
             break;
         }
         if (d != r.lastDetail) { r.detail->SetLabel(d); r.lastDetail = d; }

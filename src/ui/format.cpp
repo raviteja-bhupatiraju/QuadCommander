@@ -26,7 +26,7 @@ wxString human_size(std::int64_t bytes) {
     static const char* units[] = {"B", "KB", "MB", "GB", "TB", "PB"};
     double v = static_cast<double>(bytes);
     int u = 0;
-    while (v >= 1024.0 && u < 5) {
+    while (v >= 1023.5 && u < 5) {  // 1023.6 KB would print as "1024 KB"
         v /= 1024.0;
         ++u;
     }

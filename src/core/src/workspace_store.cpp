@@ -15,13 +15,13 @@ std::string WorkspaceStore::sanitize(std::string_view name) {
         const bool bad = static_cast<unsigned char>(c) < 32 || std::string_view("<>:\"/\\|?*").find(c) != std::string_view::npos;
         out += bad ? '_' : c;
     }
-    while (!out.empty() && (out.back() == '.' || out.back() == ' ')) {
-        out.pop_back();  // Windows rejects trailing dots and spaces
-    }
     if (out.size() > 64) {
         out.resize(64);
         while (!out.empty() && (static_cast<unsigned char>(out.back()) & 0xC0) == 0x80) { out.pop_back(); }  // not inside a UTF-8 sequence
         if (!out.empty() && static_cast<unsigned char>(out.back()) >= 0xC0) { out.pop_back(); }               // a cut-off lead byte
+    }
+    while (!out.empty() && (out.back() == '.' || out.back() == ' ')) {
+        out.pop_back();  // Windows rejects trailing dots and spaces
     }
     // Windows device names cannot be file names ("CON", "NUL.qcl" ...).
     std::string upper = out.substr(0, out.find('.'));
@@ -82,10 +82,12 @@ std::error_code WorkspaceStore::remove(const std::string& name) const {
 }
 
 std::error_code WorkspaceStore::rename(const std::string& from, const std::string& to) const {
-    if (sanitize(to) != sanitize(from) && exists(to)) {
+    std::error_code ec;
+    // On a case-insensitive volume "work" -> "Work" finds the workspace itself, which is not a clash.
+    if (sanitize(to) != sanitize(from) && exists(to) && !fs::equivalent(path_of(from), path_of(to), ec)) {
         return std::make_error_code(std::errc::file_exists);
     }
-    std::error_code ec;
+    ec.clear();
     fs::rename(path_of(from), path_of(to), ec);
     if (!ec) {
         if (raw_marker(".active") == sanitize(from)) { set_active(sanitize(to)); }
@@ -109,6 +111,10 @@ std::expected<std::string, std::string> WorkspaceStore::import_from(const fs::pa
         return std::unexpected("That file is not a Quad Commander workspace.");
     }
     name = sanitize(name);
+    const auto base = name;
+    for (int n = 2; exists(name) && n < 1000; ++n) {  // never overwrite a workspace the user already has
+        name = base + " (" + std::to_string(n) + ")";
+    }
     if (auto ec = save(name, parsed.session)) {
         return std::unexpected("Cannot save: " + ec.message());
     }

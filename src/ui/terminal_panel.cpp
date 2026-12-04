@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdlib>
 #include <fstream>
 #include <future>
 #include <map>
@@ -362,10 +363,12 @@ TerminalPanel::TerminalPanel(wxWindow* parent)
         e.Skip();
     });
     Bind(wxEVT_SET_FOCUS, [this](wxFocusEvent& e) {
+        if (screen_.focus_events()) { send("\x1b[I"); }
         Refresh();
         e.Skip();
     });
     Bind(wxEVT_KILL_FOCUS, [this](wxFocusEvent& e) {
+        if (screen_.focus_events()) { send("\x1b[O"); }
         Refresh();
         e.Skip();
     });
@@ -373,20 +376,26 @@ TerminalPanel::TerminalPanel(wxWindow* parent)
     Bind(wxEVT_CHAR, &TerminalPanel::on_char, this);
     Bind(wxEVT_LEFT_DOWN, [this](wxMouseEvent& e) {
         SetFocus();
+        if (mouse_down(e, 0)) { return; }
         selA_ = selB_ = cell_at(e.GetPosition());
         selecting_ = true;
         CaptureMouse();
         Refresh();
     });
     Bind(wxEVT_MOTION, [this](wxMouseEvent& e) {
-        if (selecting_ && e.LeftIsDown()) {
-            if (const auto c = cell_at(e.GetPosition())) {
-                selB_ = c;
-                Refresh();
-            }
+        if (report_mouse(e, mouseButton_ >= 0 ? mouseButton_ : 3, false, true) || !selecting_ || !e.LeftIsDown()) { return; }
+        if (e.GetY() < 0) { scroll_view(1); }  // dragging past an edge scrolls
+        else if (e.GetY() >= GetClientSize().y) { scroll_view(-1); }
+        if (const auto c = cell_at(e.GetPosition()); c != selB_) {
+            selB_ = c;
+            Refresh();
         }
     });
-    Bind(wxEVT_LEFT_UP, [this](wxMouseEvent&) {
+    Bind(wxEVT_MIDDLE_DOWN, [this](wxMouseEvent& e) { SetFocus(); mouse_down(e, 1); });
+    Bind(wxEVT_MIDDLE_UP, [this](wxMouseEvent& e) { mouse_up(e, 1); });
+    Bind(wxEVT_RIGHT_DOWN, [this](wxMouseEvent& e) { SetFocus(); mouse_down(e, 2); });
+    Bind(wxEVT_LEFT_UP, [this](wxMouseEvent& e) {
+        if (mouse_up(e, 0)) { return; }
         selecting_ = false;
         if (HasCapture()) { ReleaseMouse(); }
         if (selA_ && selB_ && *selA_ == *selB_) {  // a click, not a selection
@@ -395,8 +404,9 @@ TerminalPanel::TerminalPanel(wxWindow* parent)
         }
         Refresh();
     });
-    Bind(wxEVT_MOUSE_CAPTURE_LOST, [this](wxMouseCaptureLostEvent&) { selecting_ = false; });
+    Bind(wxEVT_MOUSE_CAPTURE_LOST, [this](wxMouseCaptureLostEvent&) { selecting_ = false; mouseButton_ = -1; });
     Bind(wxEVT_LEFT_DCLICK, [this](wxMouseEvent& e) {  // select the word under the mouse
+        if (mouse_down(e, 0)) { return; }  // a program that takes the mouse sees it as another press
         const auto c = cell_at(e.GetPosition());
         if (!c) { return; }
         const auto& row = screen_.line(c->line).cells;
@@ -409,7 +419,8 @@ TerminalPanel::TerminalPanel(wxWindow* parent)
         selB_ = Pos{c->line, b};
         Refresh();
     });
-    Bind(wxEVT_RIGHT_UP, [this](wxMouseEvent&) {  // like the Windows console: copy a selection, else paste
+    Bind(wxEVT_RIGHT_UP, [this](wxMouseEvent& e) {  // like the Windows console: copy a selection, else paste
+        if (mouse_up(e, 2)) { return; }
         if (selA_) {
             copy_selection();
         } else {
@@ -417,9 +428,19 @@ TerminalPanel::TerminalPanel(wxWindow* parent)
         }
     });
     Bind(wxEVT_MOUSEWHEEL, [this](wxMouseEvent& e) {
-        const int steps = e.GetWheelRotation() / std::max(e.GetWheelDelta(), 1);
+        const int delta = std::max(e.GetWheelDelta(), 1);
+        wheelAccum_ += e.GetWheelRotation();
+        const int steps = wheelAccum_ / delta;
+        if (steps == 0) { return; }
+        wheelAccum_ -= steps * delta;
         if (e.ControlDown()) {
             set_font_points(fontPoints_ + steps);  // Ctrl+wheel: text size
+        } else if (screen_.mouse_mode() != 0 && !e.ShiftDown()) {
+            for (int i = std::abs(steps); i > 0; --i) { report_mouse(e, steps > 0 ? 64 : 65, false, false); }
+        } else if (screen_.alt_screen()) {  // no scrollback there: like xterm's alternate scroll, the wheel moves with arrow keys
+            std::string keys;
+            for (int i = std::abs(steps) * 3; i > 0; --i) { keys += term::encode_key(steps > 0 ? "Up" : "Down", {}, screen_.app_cursor_keys()); }
+            send(keys);
         } else {
             scroll_view(steps * 3);
         }
@@ -529,6 +550,7 @@ void TerminalPanel::flush_output() {
         qc::log(LogLevel::Info, "terminal: first output after " + std::to_string(ms_since(startedAt_)) + " ms");
     }
     screen_.feed(bytes);
+    if (screen_.alt_screen()) { viewTop_.reset(); }  // a full-screen program has no scrollback to look at
     if (auto replies = screen_.take_replies(); !replies.empty()) { send(replies); }
     if (viewTop_ && *viewTop_ < screen_.first_line()) { viewTop_ = screen_.first_line(); }  // its lines left the scrollback
     Refresh();
@@ -555,6 +577,7 @@ void TerminalPanel::set_font_points(int points) {
 
 void TerminalPanel::fit_screen() {
     const wxSize sz = GetClientSize();
+    if (sz.x < cell_.x || sz.y < cell_.y) { return; }  // hidden or collapsed: the shell keeps its size
     const int cols = std::max(sz.x / cell_.x, 2);
     const int rows = std::max(sz.y / cell_.y, 1);
     if (cols != screen_.cols() || rows != screen_.rows()) {
@@ -579,6 +602,32 @@ void TerminalPanel::scroll_view(int lines) {
         viewTop_ = static_cast<std::uint64_t>(next);
     }
     Refresh();
+}
+
+bool TerminalPanel::report_mouse(const wxMouseEvent& e, int button, bool release, bool motion) {
+    const int mode = screen_.mouse_mode();
+    if (mode == 0 || e.ShiftDown()) { return false; }
+    if (motion && mode != 1003 && !(mode == 1002 && mouseButton_ >= 0)) { return true; }
+    const int x = std::clamp(e.GetX() / cell_.x, 0, screen_.cols() - 1);
+    const int y = std::clamp(e.GetY() / cell_.y, 0, screen_.rows() - 1);
+    viewTop_.reset();
+    send(term::encode_mouse(button, release, motion, {false, e.AltDown(), e.RawControlDown()}, x, y, screen_.mouse_sgr()));
+    return true;
+}
+
+bool TerminalPanel::mouse_down(const wxMouseEvent& e, int button) {
+    if (!report_mouse(e, button, false, false)) { return false; }
+    mouseButton_ = button;
+    if (!HasCapture()) { CaptureMouse(); }
+    return true;
+}
+
+bool TerminalPanel::mouse_up(const wxMouseEvent& e, int button) {
+    if (mouseButton_ != button) { return false; }
+    mouseButton_ = -1;
+    if (HasCapture()) { ReleaseMouse(); }
+    report_mouse(e, button, true, false);
+    return true;
 }
 
 std::optional<TerminalPanel::Pos> TerminalPanel::cell_at(wxPoint p) const {
@@ -632,7 +681,7 @@ void TerminalPanel::on_char_hook(wxKeyEvent& e) {
     // Clipboard and scrolling, the way Windows Terminal does them.
     const bool ctrlOnly = m.ctrl && !m.shift && !m.alt;
     const bool ctrlShift = m.ctrl && m.shift && !m.alt;
-    if ((ctrlShift && code == 'C') || (ctrlOnly && code == 'C' && selA_)) {
+    if ((ctrlShift && code == 'C') || (ctrlOnly && (code == 'C' || code == WXK_INSERT) && selA_)) {
         copy_selection();
         return;
     }
@@ -642,6 +691,10 @@ void TerminalPanel::on_char_hook(wxKeyEvent& e) {
     }
     if (m.shift && !m.ctrl && (code == WXK_PAGEUP || code == WXK_PAGEDOWN)) {
         scroll_view((code == WXK_PAGEUP ? 1 : -1) * std::max(screen_.rows() - 1, 1));
+        return;
+    }
+    if (m.shift && !m.ctrl && !m.alt && !screen_.alt_screen() && (code == WXK_HOME || code == WXK_END)) {
+        scroll_view(code == WXK_HOME ? 1 << 30 : -(1 << 30));  // to the oldest line / back to the end
         return;
     }
     if (const char* name = key_name(code)) {

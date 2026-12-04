@@ -209,3 +209,47 @@ TEST_CASE("terminal: SGR sub-parameters, REP, paste sanitising, bad UTF-8") {
     s.feed("\r\n\xC0\x80\xED\xA0\x80");  // overlong and surrogate: two replacement characters at least
     CHECK(s.line(s.first_line() + 2).cells[0].ch == U'\uFFFD');
 }
+
+TEST_CASE("terminal: mouse modes, reports and focus events") {
+    using qc::term::encode_mouse;
+    Screen s(20, 3);
+    CHECK(s.mouse_mode() == 0);
+    s.feed("\x1b[?1002h\x1b[?1006h\x1b[?1004h");
+    CHECK(s.mouse_mode() == 1002);
+    CHECK(s.mouse_sgr());
+    CHECK(s.focus_events());
+    s.feed("\x1b[?1000l");  // another mode's reset does not switch this one off
+    CHECK(s.mouse_mode() == 1002);
+    s.feed("\x1b[?1002l");
+    CHECK(s.mouse_mode() == 0);
+    CHECK(encode_mouse(0, false, false, {}, 4, 2, true) == "\x1b[<0;5;3M");
+    CHECK(encode_mouse(0, true, false, {}, 4, 2, true) == "\x1b[<0;5;3m");
+    CHECK(encode_mouse(64, false, false, {false, false, true}, 0, 0, true) == "\x1b[<80;1;1M");
+    CHECK(encode_mouse(0, false, false, {}, 0, 0, false) == "\x1b[M !!");
+    CHECK(encode_mouse(0, true, false, {}, 0, 0, false) == "\x1b[M#!!");
+    CHECK(encode_mouse(0, false, false, {}, 300, 0, false).empty());
+}
+
+TEST_CASE("terminal: tabs, window size report, origin-relative cursor report, cancelled sequences") {
+    Screen s(30, 5);
+    s.feed("a\x1b[2I");
+    CHECK(s.cursor_x() == 16);
+    s.feed("\x1b[Z");
+    CHECK(s.cursor_x() == 8);
+    s.feed("\x1b[18t");
+    CHECK(s.take_replies() == "\x1b[8;5;30t");
+    s.feed("\x1b[2;4r\x1b[?6h\x1b[2;3H\x1b[6n");
+    CHECK(s.take_replies() == "\x1b[2;3R");
+    s.feed("\x1b[?6l\x1b[1;1H\x1b[3\x18Z");  // CAN abandons the sequence; Z is plain text
+    CHECK(row_text(s, 0).find('Z') != std::string::npos);
+}
+
+TEST_CASE("terminal: one-column screen, selection starting inside a wide character") {
+    Screen one(1, 2);
+    one.feed("\xE6\x97\xA5x");  // a wide character cannot fit: must not write past the row
+    CHECK(one.cursor_x() == 0);
+
+    Screen s(6, 2);
+    s.feed("\xE6\x97\xA5" "ab");
+    CHECK(s.text(s.first_line(), 1, s.first_line(), 5) == "\xE6\x97\xA5" "ab");
+}

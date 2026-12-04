@@ -45,6 +45,13 @@ TEST_CASE("breadcrumbs accumulate paths") {
     CHECK(c[c.size() - 2].path == "/usr/local");
 }
 
+TEST_CASE("breadcrumbs leave the root out") {
+    CHECK(qc::breadcrumbs("/").empty());
+    const auto c = qc::breadcrumbs("/a");
+    REQUIRE(c.size() == 1);
+    CHECK(c[0].path == "/a");
+}
+
 TEST_CASE("utf8 round trip") {
     const std::string s = "caf\xC3\xA9/\xE6\x97\xA5\xE6\x9C\xAC";
     CHECK(qc::to_utf8(qc::from_utf8(s)) == s);

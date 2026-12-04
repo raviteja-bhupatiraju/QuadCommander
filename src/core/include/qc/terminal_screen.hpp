@@ -2,6 +2,7 @@
 // text and escape sequences in, a grid of cells with colours, a cursor and a scrollback out.
 // Pure: the pseudo console (Windows ConPTY, a POSIX pty) and the drawing live elsewhere.
 #pragma once
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -66,6 +67,9 @@ public:
     bool app_cursor_keys() const noexcept { return appCursor_; }
     bool bracketed_paste() const noexcept { return bracketedPaste_; }
     bool alt_screen() const noexcept { return alt_; }
+    int mouse_mode() const noexcept { return mouseMode_; }  // 0 off; 1000 clicks, 1002 + drags, 1003 + all motion
+    bool mouse_sgr() const noexcept { return mouseSgr_; }   // reports as CSI < ... M/m (columns past 222 fit)
+    bool focus_events() const noexcept { return focusEvents_; }
     const std::string& title() const noexcept { return title_; }
     std::uint64_t generation() const noexcept { return generation_; }  // bumps on every visible change
 
@@ -107,6 +111,10 @@ private:
     void restore_cursor();
     void reset();
     int param(std::size_t i, int fallback) const;
+    struct SgrGroup {  // one ';'-separated SGR group with its ':' sub-parameters (-1: empty)
+        std::array<int, 6> v{};
+        int n = 0;
+    };
 
     int cols_, rows_;
     std::size_t limit_;
@@ -121,6 +129,8 @@ private:
     int top_ = 0, bottom_ = 0;  // scroll region, inclusive
     bool autowrap_ = true, cursorVisible_ = true, appCursor_ = false, bracketedPaste_ = false, alt_ = false;
     bool insert_ = false, originMode_ = false, lineDrawing_ = false;
+    int mouseMode_ = 0;
+    bool mouseSgr_ = false, focusEvents_ = false;
     struct Saved {
         int x = 0, y = 0;
         Attr attr;
@@ -133,6 +143,8 @@ private:
     int utf8Len_ = 0;               // bytes in the sequence being decoded (to reject overlong forms)
     char32_t lastPrinted_ = 0;      // for REP (CSI n b)
     std::string params_;  // CSI parameter bytes
+    std::vector<int> args_;  // params_ split at ';' and ':' (reused: no allocation per sequence)
+    std::vector<SgrGroup> sgr_;
     std::string intermediates_;
     std::string osc_;
     std::string title_;
@@ -148,6 +160,9 @@ struct Mods {
 std::string encode_key(std::string_view key, Mods mods, bool appCursorKeys);
 // Ctrl/Alt with a character key ("Ctrl+D" -> 0x04, "Alt+x" -> ESC x); empty if nothing to send.
 std::string encode_char(char32_t c, Mods mods);
+// Report of a mouse event at cell (col, row), zero-based: button 0 left, 1 middle, 2 right, 64/65 wheel
+// up/down. Empty if the position cannot be encoded (legacy encoding stops at column 222).
+std::string encode_mouse(int button, bool release, bool motion, Mods mods, int col, int row, bool sgr);
 // Text to paste: newlines become CR; wrapped in bracketed-paste markers when the program asked.
 std::string encode_paste(std::string_view text, bool bracketed);
 

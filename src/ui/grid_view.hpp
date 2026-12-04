@@ -65,7 +65,10 @@ private:
     void paint();
     long hit(wxPoint p) const;
     wxRect cell_rect(std::size_t row) const;
-    void request_thumb(std::size_t row);
+    bool thumbable(std::size_t row) const;
+    std::string thumb_key(std::size_t row, int px) const;
+    void request_thumb(std::size_t row, const std::string& key, int px);
+    void begin_drag();
     void on_mouse(wxMouseEvent& e);
     void on_key(wxKeyEvent& e);
     wxBitmap icon_for(std::size_t row, int px);
@@ -76,6 +79,8 @@ private:
     int iconPx_ = 96;
     long focus_ = -1;
     long anchor_ = -1;
+    long pressRow_ = -1;  // row under a plain left press, until release or drag
+    wxPoint pressAt_;
     std::string typeAhead_;
     wxLongLong typeAheadAt_ = 0;
     ThumbCache thumbs_;

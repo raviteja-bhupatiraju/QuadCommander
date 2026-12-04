@@ -281,6 +281,17 @@ TEST_CASE("skip_current abandons one file and continues with the next") {
     CHECK(names_in(*base, "/d") == std::vector<std::string>{"2.bin"});
 }
 
+TEST_CASE("a skip request aimed at an earlier file does not hit the next one") {
+    auto base = std::make_shared<MemFs>();
+    base->add_file("/s/1.bin", 10);
+    base->add_dir("/d");
+    FileOpJob job(base, plan_of(*base, OpKind::Copy, {"/s/1.bin"}, "/d"), {}, nullptr);
+    job.skip_current();
+    const auto s = job.run();
+    CHECK(s.skipped == 0);
+    CHECK(base->exists("/d/1.bin"));
+}
+
 TEST_CASE("same-volume move renames, keeping the file identity") {
     auto m = sample_tree();
     const auto id = m->stat("/src/a.txt")->id;

@@ -75,6 +75,7 @@ private:
     mutable wxItemAttr attr_;
     mutable std::unordered_map<std::uint64_t, wxString> cache_;  // lazily formatted cells
     std::string topName_;
+    std::filesystem::path shownPath_;  // the folder the rows belong to
     long topIndex_ = -1;  // the row topName_ was taken from
 };
 

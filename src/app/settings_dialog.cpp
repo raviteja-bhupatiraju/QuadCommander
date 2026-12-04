@@ -440,7 +440,7 @@ void SettingsDialog::export_shortcuts() {
     wxFileDialog dlg(this, _("Export shortcuts"), "", "quadcommander-shortcuts.txt", _("Shortcut profiles (*.txt)|*.txt"),
                      wxFD_SAVE | wxFD_OVERWRITE_PROMPT);
     if (dlg.ShowModal() != wxID_OK) { return; }
-    std::ofstream out(std::filesystem::path(dlg.GetPath().ToStdWstring()));
+    std::ofstream out(qc::from_utf8(ui::utf8_from_wx(dlg.GetPath())));
     out << "# Quad Commander shortcut profile: command = shortcut (only changes from the defaults)\n";
     for (const auto& [id, accel] : work_.shortcuts) { out << id << " = " << accel << "\n"; }
     if (!out) { wxMessageBox(_("The file could not be written."), _("Export shortcuts"), wxOK | wxICON_ERROR, this); }
@@ -449,7 +449,7 @@ void SettingsDialog::export_shortcuts() {
 void SettingsDialog::import_shortcuts() {
     wxFileDialog dlg(this, _("Import shortcuts"), "", "", _("Shortcut profiles (*.txt)|*.txt|All files|*"), wxFD_OPEN | wxFD_FILE_MUST_EXIST);
     if (dlg.ShowModal() != wxID_OK) { return; }
-    std::ifstream in(std::filesystem::path(dlg.GetPath().ToStdWstring()));
+    std::ifstream in(qc::from_utf8(ui::utf8_from_wx(dlg.GetPath())));
     std::map<std::string, std::string> imported;
     const auto trim = [](std::string t) {
         const auto b = t.find_first_not_of(" \t\r");
@@ -690,6 +690,7 @@ FavoritesDialog::FavoritesDialog(wxWindow* parent, Favorites& fav)
     top->Add(CreateStdDialogButtonSizer(wxOK), 0, wxEXPAND | wxALL, FromDIP(10));
     SetSizerAndFit(top);
     SetMinSize(GetSize());
+    SetEscapeId(wxID_OK);
     rebuild();
     const auto sel = [this]() -> std::optional<NodePath> {
         const auto id = tree_->GetSelection();

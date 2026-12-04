@@ -23,9 +23,11 @@ std::error_code trash_with_shell(const fs::path& p) {
     ComPtr<IFileOperation> op;
     HRESULT hr = CoCreateInstance(CLSID_FileOperation, nullptr, CLSCTX_ALL, IID_PPV_ARGS(&op));
     if (FAILED(hr)) return from_hresult(hr);
-    // RECYCLEONDELETE sends to the bin instead of deleting; NOERRORUI/SILENT keep the call dialog-free
-    // so it can run on a worker thread; ALLOWUNDO is required for the bin on older shells.
-    hr = op->SetOperationFlags(FOF_ALLOWUNDO | FOFX_RECYCLEONDELETE | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT);
+    // RECYCLEONDELETE sends to the bin instead of deleting; NOERRORUI/SILENT keep the call free of progress
+    // and error dialogs; ALLOWUNDO is required for the bin on older shells. NOCONFIRMATION is deliberately
+    // absent: where the bin cannot take the item (too large, network or USB drive) the shell would otherwise
+    // delete it permanently without asking; now it asks, and a "No" comes back as an aborted operation.
+    hr = op->SetOperationFlags(FOF_ALLOWUNDO | FOFX_RECYCLEONDELETE | FOF_NOERRORUI | FOF_SILENT);
     if (FAILED(hr)) return from_hresult(hr);
     ComPtr<IShellItem> item;
     hr = SHCreateItemFromParsingName(win_path(p).c_str(), nullptr, IID_PPV_ARGS(&item));

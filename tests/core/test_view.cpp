@@ -105,3 +105,14 @@ TEST_CASE("extension_of and interner") {
     CHECK(in.get(a) == "txt");
     CHECK(in.get(0).empty());
 }
+
+TEST_CASE("extension sort orders by extension name, then by file name") {
+    Fixture f;
+    f.add("b.zip", 0, 1);
+    f.add("noext", 0, 1);
+    f.add("a.txt", 0, 1);
+    f.add("a.zip", 0, 1);
+    qc::View v{0, 1, 2, 3};
+    qc::sort_view(f.list, v, {qc::SortKey::Extension, true});
+    CHECK(f.order(v) == "noext,a.txt,a.zip,b.zip,");
+}

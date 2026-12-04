@@ -13,10 +13,28 @@
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
+#include <string>
+#include <string_view>
 #include <thread>
+#include <vector>
+
+extern char** environ;
 
 namespace qc {
 namespace {
+
+// The forked child must not allocate (another thread may hold the malloc lock), so its environment
+// is built beforehand instead of with setenv().
+std::vector<std::string> child_environment() {
+    std::vector<std::string> env;
+    for (char** e = environ; e && *e; ++e) {
+        const std::string_view v(*e);
+        if (!v.starts_with("TERM=") && !v.starts_with("COLORTERM=")) { env.emplace_back(v); }
+    }
+    env.emplace_back("TERM=xterm-256color");
+    env.emplace_back("COLORTERM=truecolor");
+    return env;
+}
 
 class PosixPty final : public Pty {
 public:
@@ -134,8 +152,9 @@ std::unique_ptr<Pty> Pty::start(const Options& o, OnOutput onOutput, OnExit onEx
         if (error) { *error = std::string(what) + ": " + std::strerror(errno); }
         return nullptr;
     };
-    const int master = ::posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC);
+    const int master = ::posix_openpt(O_RDWR | O_NOCTTY);  // O_CLOEXEC is not accepted everywhere
     if (master < 0) { return fail("posix_openpt"); }
+    ::fcntl(master, F_SETFD, FD_CLOEXEC);
     if (::grantpt(master) != 0 || ::unlockpt(master) != 0) {
         ::close(master);
         return fail("grantpt");
@@ -160,6 +179,13 @@ std::unique_ptr<Pty> Pty::start(const Options& o, OnOutput onOutput, OnExit onEx
     ::fcntl(wake[1], F_SETFD, FD_CLOEXEC);
     const char* userShell = std::getenv("SHELL");
     const std::string shell = userShell && *userShell ? userShell : "/bin/sh";
+    const std::string cmd = "exec " + o.command;
+    auto envStrings = child_environment();
+    std::vector<char*> envp;
+    for (auto& e : envStrings) { envp.push_back(e.data()); }
+    envp.push_back(nullptr);
+    char* const shellArgv[] = {const_cast<char*>(shell.c_str()), nullptr};
+    char* const commandArgv[] = {const_cast<char*>("sh"), const_cast<char*>("-c"), const_cast<char*>(cmd.c_str()), nullptr};
     const pid_t pid = ::fork();
     if (pid < 0) {
         ::close(master);
@@ -177,14 +203,11 @@ std::unique_ptr<Pty> Pty::start(const Options& o, OnOutput onOutput, OnExit onEx
         ::dup2(slave, 2);
         if (slave > 2) { ::close(slave); }
         if (!o.directory.empty()) { (void)!::chdir(o.directory.c_str()); }
-        ::setenv("TERM", "xterm-256color", 1);
-        ::setenv("COLORTERM", "truecolor", 1);
         ::signal(SIGPIPE, SIG_DFL);
         if (o.command.empty()) {
-            ::execl(shell.c_str(), shell.c_str(), static_cast<char*>(nullptr));
+            ::execve(shell.c_str(), shellArgv, envp.data());
         } else {
-            const std::string cmd = "exec " + o.command;
-            ::execl("/bin/sh", "sh", "-c", cmd.c_str(), static_cast<char*>(nullptr));
+            ::execve("/bin/sh", commandArgv, envp.data());
         }
         ::_exit(127);
     }

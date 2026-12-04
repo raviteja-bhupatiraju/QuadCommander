@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <unordered_set>
 
 #include "qc/format.hpp"
 #include "qc/listing.hpp"
@@ -58,7 +59,7 @@ bool PaneModel::can_up() const { return path_.has_parent_path() && path_.parent_
 
 void PaneModel::up() {
     if (can_up()) {
-        const auto child = path_.filename().string();
+        const auto child = to_utf8(path_.filename());
         navigate(path_.parent_path());
         focus_ = child;  // so the UI can place the cursor on the folder we came from
     }
@@ -83,6 +84,9 @@ void PaneModel::refresh() {
 }
 
 void PaneModel::start_load(Mode mode) {
+    if (loading_ && mode_ == Mode::Navigate) {
+        mode = Mode::Navigate;  // a refresh of a folder still being opened restarts that navigation (its rows are partial)
+    }
     loadCancel_.cancel();
     loadCancel_ = CancelSource();
     mode_ = mode;
@@ -163,15 +167,21 @@ void PaneModel::on_done(std::uint64_t gen, std::error_code ec) {
         handle_load_error(ec);
         return;
     }
+    bool unchanged = false;
     if (mode_ == Mode::Refresh) {
         stamp_sizes(*pending_);
-        listing_ = pending_;
+        unchanged = *pending_ == *listing_;  // skip the sort and the row reset (and their flicker)
+        if (!unchanged) {
+            listing_ = pending_;
+        }
     }
     autoFallback_ = false;
     if (recordHistory_ && mode_ == Mode::Navigate) {
         history_.visit(path_);
     }
-    rebuild_view();
+    if (!unchanged) {
+        rebuild_view();
+    }
     notify([](PaneObserver& o) { o.on_loading_changed(false); });
 }
 
@@ -232,8 +242,8 @@ void PaneModel::prune_selection() {
     // must never be acted on while the user cannot see it.
     NameSet existing;
     for (std::size_t r = 0; r < view_.size(); ++r) {
-        if (std::string n(name(r)); selected_.contains(n)) {
-            existing.insert(std::move(n));
+        if (const auto it = selected_.find(name(r)); it != selected_.end()) {
+            existing.insert(*it);
         }
     }
     if (existing.size() != selected_.size()) {
@@ -443,9 +453,10 @@ void PaneModel::calculate_folder_sizes(std::vector<std::string> names) {
         return;
     }
     const auto measurable = [&](std::size_t r) { return entry(r).is_dir() && !(entry(r).flags & kSymlink); };
+    const std::unordered_set<std::string_view> wanted(names.begin(), names.end());
     std::vector<std::string> todo;
     for (std::size_t r = 0; r < view_.size(); ++r) {
-        if (measurable(r) && (names.empty() || std::ranges::find(names, name(r)) != names.end())) {
+        if (measurable(r) && (wanted.empty() || wanted.contains(name(r)))) {
             todo.emplace_back(name(r));
         }
     }

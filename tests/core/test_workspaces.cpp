@@ -100,6 +100,20 @@ TEST_CASE("corrupt files report errors and import/export round trip") {
     CHECK_FALSE(store.import_from(t.path / "Bad.qcl", "x").has_value());
 }
 
+TEST_CASE("importing never overwrites an existing workspace") {
+    TempDir t;
+    qc::WorkspaceStore store(t.path);
+    REQUIRE_FALSE(store.save("Work", qc::make_session(qc::LayoutKind::Single)));
+    const auto out = t.path / "export.qcl";
+    REQUIRE_FALSE(store.export_to("Work", out));
+    REQUIRE_FALSE(store.save("Work", qc::make_session(qc::LayoutKind::Grid4)));
+    const auto name = store.import_from(out, "Work");
+    REQUIRE(name.has_value());
+    CHECK(*name == "Work (2)");
+    CHECK(store.load("Work")->layout == qc::LayoutKind::Grid4);
+    CHECK(store.load("Work (2)")->layout == qc::LayoutKind::Single);
+}
+
 TEST_CASE("closing a pane picks the smaller layout that keeps the others in place") {
     using K = qc::LayoutKind;
     CHECK_FALSE(qc::layout_without(K::Single, 0));

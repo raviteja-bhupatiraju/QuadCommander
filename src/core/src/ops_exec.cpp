@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <cmath>
+#include <random>
 #include <set>
 
 #include "qc/log.hpp"
@@ -20,6 +21,12 @@ constexpr std::uint32_t kOwnerWrite = 0200;
 std::error_code errc_of(std::errc e) { return std::make_error_code(e); }
 
 std::atomic<std::uint64_t> g_jobCounter{0};
+
+// Part of every temporary name: two running instances copying into one folder must not share one.
+std::uint32_t process_tag() {
+    static const std::uint32_t tag = std::random_device{}();
+    return tag;
+}
 
 enum class Kind { Done, Skipped, Failed, Cancelled, Deferred /* neither success nor failure */ };
 struct Outcome {
@@ -449,7 +456,8 @@ private:
     // ---- files ----
 
     fs::path temp_name(const fs::path& dst) {
-        return dst.parent_path() / (".qc-" + std::to_string(tag_) + "-" + std::to_string(++tempCounter_) + ".part");
+        return dst.parent_path() /
+               (".qc-" + std::to_string(process_tag()) + "-" + std::to_string(tag_) + "-" + std::to_string(++tempCounter_) + ".part");
     }
 
     Outcome rename_item(const Step& s) {
@@ -488,9 +496,12 @@ private:
     // Copy (and optionally move) of one file or symlink: build the new item under a temporary
     // name, verify it, then rename it into place so the destination is never half-written.
     Outcome copy_item(const Step& s) {
-        const auto srcSt = fs_.stat(s.src);
+        auto srcSt = fs_.stat(s.src);
         if (!srcSt) {
             return failed(srcSt.error());
+        }
+        if (s.kind == StepKind::CopyFile && srcSt->is_symlink()) {
+            srcSt->mode = target_mode(s.src);
         }
         auto dst = redirected(s.dst);
         bool overwrite = false;
@@ -507,18 +518,35 @@ private:
         const auto tmp = temp_name(dst);
         const auto out = s.kind == StepKind::CopySymlink ? build_link(s, tmp) : build_file(s, *srcSt, tmp);
         if (out.kind != Kind::Done) {
-            (void)fs_.remove(tmp);  // never leave a partial target behind
+            discard(tmp);  // never leave a partial target behind
             return out;
         }
         make_replaceable(dst, overwrite, dstSt);
         if (const auto ec = fs_.rename(tmp, dst)) {
-            (void)fs_.remove(tmp);
+            discard(tmp);
             return failed(ec);
         }
         if (!s.moveSource) {
             return record_done(s, dst, false, overwrite);
         }
         return finish_move(s, dst);
+    }
+
+    // Removes a leftover temporary file; the permissions stamped on it may have made it read-only.
+    void discard(const fs::path& tmp) {
+        if (fs_.remove(tmp) == std::errc::permission_denied && job_.options_.clearReadOnlyOnDelete) {
+            (void)retry_removal_writable(tmp);
+        }
+    }
+
+    // A followed link copies the file behind it, so it takes that file's permissions (a link's own are 0777).
+    std::uint32_t target_mode(const fs::path& link) {
+        if (const auto target = resolve_link(fs_, link)) {
+            if (const auto st = fs_.stat(*target)) {
+                return st->mode;
+            }
+        }
+        return 0;
     }
 
     Outcome build_link(const Step& s, const fs::path& tmp) {
@@ -532,6 +560,7 @@ private:
 
     Outcome build_file(const Step& s, const FileStat& srcSt, const fs::path& tmp) {
         std::uint64_t copied = 0;
+        job_.skipRequested_.store(false);  // a "skip" aimed at an earlier file must not hit this one
         CancelSource item(job_token());
         const auto progress = [&](std::uint64_t n) {
             copied += n;

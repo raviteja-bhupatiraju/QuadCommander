@@ -66,7 +66,8 @@ struct CopyState {
 // copyfile() status callback: reports progress and aborts on cancel.
 int copy_callback(int what, int stage, copyfile_state_t state, const char*, const char*, void* ctx) {
     auto& cs = *static_cast<CopyState*>(ctx);
-    if (cs.cancel->cancelled()) return COPYFILE_QUIT;
+    // Returning CONTINUE at an error stage would swallow the failure (a short copy reported as success).
+    if (stage == COPYFILE_ERR || cs.cancel->cancelled()) return COPYFILE_QUIT;
     if (what == COPYFILE_COPY_DATA && stage == COPYFILE_PROGRESS) {
         off_t copied = 0;
         copyfile_state_get(state, COPYFILE_STATE_COPIED, &copied);

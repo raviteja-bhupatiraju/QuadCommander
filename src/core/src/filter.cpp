@@ -28,18 +28,18 @@ std::vector<std::string> split_globs(std::string_view text) {
             part.remove_suffix(1);
         }
         if (!part.empty()) {
-            out.push_back(lower(part));
+            out.push_back(part == "*.*" ? "*" : lower(part));  // DOS habit: "*.*" means everything
         }
         start = end + 1;
     }
     return out;
 }
-}  // namespace
 
-bool glob_match(std::string_view pat, std::string_view text) {
+// `pat` is already lower-case when `foldText` is set, so names are matched without a lowered copy.
+bool glob(std::string_view pat, std::string_view text, bool foldText) {
     std::size_t p = 0, t = 0, star = std::string_view::npos, mark = 0;
     while (t < text.size()) {
-        if (p < pat.size() && (pat[p] == '?' || pat[p] == text[t])) {
+        if (p < pat.size() && (pat[p] == '?' || pat[p] == (foldText ? fold(text[t]) : text[t]))) {
             ++p;
             ++t;
         } else if (p < pat.size() && pat[p] == '*') {
@@ -57,6 +57,9 @@ bool glob_match(std::string_view pat, std::string_view text) {
     }
     return p == pat.size();
 }
+}  // namespace
+
+bool glob_match(std::string_view pat, std::string_view text) { return glob(pat, text, false); }
 
 Filter::Filter(FilterMode mode, std::string_view text) : mode_(mode), text_(text) {
     if (text_.empty()) {
@@ -94,8 +97,7 @@ bool Filter::matches(std::string_view name) const {
         if (globs_.empty()) {
             return true;
         }
-        const auto lowered = lower(name);
-        return std::ranges::any_of(globs_, [&](const auto& g) { return glob_match(g, lowered); });
+        return std::ranges::any_of(globs_, [&](const auto& g) { return glob(g, name, true); });
     }
     case FilterMode::Regex:
         try {

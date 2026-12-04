@@ -144,11 +144,14 @@ std::error_code copy_contents(int in, int out, const CopyProgress& progress, con
 std::error_code fast_copy_file(const fs::path& src, const fs::path& dst, const CopyProgress& progress,
                                const CancelToken& cancel, const CopyOptions& options) {
     if (cancel.cancelled()) return std::make_error_code(std::errc::operation_canceled);
-    Fd in(open(src.c_str(), O_RDONLY | O_CLOEXEC));
+    // O_NONBLOCK: opening a FIFO must not hang; it has no effect on regular files.
+    Fd in(open(src.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK));
     if (!in) return errno_code();
     struct stat st {};
     if (fstat(in.get(), &st) != 0) return errno_code();
     if (S_ISDIR(st.st_mode)) return std::make_error_code(std::errc::is_a_directory);
+    // Devices, sockets and pipes have no end: copying one would never finish.
+    if (!S_ISREG(st.st_mode)) return std::make_error_code(std::errc::operation_not_supported);
 
     if (!options.overwrite) {
         struct stat existing {};

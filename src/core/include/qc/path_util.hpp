@@ -24,7 +24,7 @@ struct Crumb {
     std::string label;
     std::filesystem::path path;
 };
-// Root-first breadcrumb list, e.g. /a/b -> ["/", "a", "b"].
+// Breadcrumbs below the root, e.g. /a/b -> ["a", "b"]; the root itself is not listed.
 std::vector<Crumb> breadcrumbs(const std::filesystem::path& p);
 
 }  // namespace qc

@@ -178,8 +178,10 @@ FileListView::FileListView(wxWindow* parent, std::shared_ptr<PaneModel> model, V
     }
     Bind(wxEVT_CONTEXT_MENU, [this](wxContextMenuEvent& e) {
         auto pos = e.GetPosition();
-        if (pos == wxDefaultPosition) {
-            pos = ClientToScreen(wxPoint(20, 20));
+        if (pos == wxDefaultPosition) {  // keyboard: at the focused row
+            wxRect r;
+            const auto f = focused_row();
+            pos = ClientToScreen(f && GetItemRect(static_cast<long>(*f), r) ? wxPoint(r.x + 20, r.y + r.height / 2) : wxPoint(20, 20));
         }
         int flags = 0;
         const long row = HitTest(ScreenToClient(pos), flags);
@@ -296,7 +298,7 @@ int FileListView::OnGetItemImage(long item) const {
     if (e.flags & kExecutable) {
         return IconCache::Executable;
     }
-    return ctx_.icons->index_for_ext(std::string(model_->ext(row)));
+    return ctx_.icons->index_for_ext(model_->ext(row));
 }
 
 wxItemAttr* FileListView::OnGetItemAttr(long item) const {
@@ -322,7 +324,9 @@ wxItemAttr* FileListView::OnGetItemAttr(long item) const {
 
 void FileListView::on_rows_reset() {
     perf::Scope perfScope("list.rows_reset");
-    const std::string top = topName_;  // first visible row before the reset (kept by on_idle)
+    const bool sameFolder = shownPath_ == model_->path();
+    const std::string top = sameFolder ? topName_ : std::string();  // first visible row before the reset (kept by on_idle)
+    shownPath_ = model_->path();
     update_sort_indicator();  // the sort can change without a header click (new folder, default order)
     cache_.clear();
     Freeze();  // one repaint for the whole reset
@@ -333,7 +337,7 @@ void FileListView::on_rows_reset() {
         const auto focusRow = want.empty() ? std::nullopt : model_->row_of(want);
         if (focusRow) {
             Focus(static_cast<long>(*focusRow));
-        } else if (GetFocusedItem() < 0) {
+        } else if (!sameFolder || GetFocusedItem() < 0) {  // a new folder starts at its first row, not at the old row number
             Focus(0);
         }
         // Scroll position survives re-sorts: ensure the bottom first, then the old top row,
@@ -343,11 +347,12 @@ void FileListView::on_rows_reset() {
                 EnsureVisible(static_cast<long>(model_->row_count()) - 1);
                 EnsureVisible(static_cast<long>(*topRow));
             }
-        } else if (focusRow) {
-            EnsureVisible(static_cast<long>(*focusRow));
+        } else if (focusRow || !sameFolder) {
+            EnsureVisible(static_cast<long>(focusRow.value_or(0)));
         }
     }
     Thaw();
+    topIndex_ = -1;  // on_idle takes the top row of what is shown now
     refresh_visible();
 }
 

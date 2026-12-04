@@ -293,7 +293,9 @@ std::error_code list_native(const fs::path& dir, StringInterner& interner, const
             if (errno == ENOENT) {
                 continue;  // deleted since readdir
             }
-            own.mode = de->d_type == DT_DIR ? S_IFDIR | S_IRWXU : S_IFREG | S_IRUSR | S_IWUSR;
+            own.mode = de->d_type == DT_DIR ? S_IFDIR | S_IRWXU
+                       : de->d_type == DT_LNK ? S_IFLNK | S_IRWXU
+                                              : S_IFREG | S_IRUSR | S_IWUSR;
         }
         const auto desc = describe(own, dfd, n, n[0] == '.');
         const std::string_view name(n);

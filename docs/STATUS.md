@@ -72,6 +72,7 @@ Windows and macOS: **not compiled** unless stated; their sources are written but
 | Settings | INI settings, schema version, migration, portable mode | done |
 | Settings | Settings dialog (layout, startup, columns, colours, shortcuts, theme, font, prompts, import/export) | untested interactively |
 | Help | Keyboard shortcut reference (F1): grouped by area in three columns, with a filter field | done (screenshot on Linux) |
+| Settings | Theme and log verbosity apply when the Settings dialog is accepted; safe mode never writes settings or favorites back | done (untested interactively) |
 | Settings | Dark/light/system theme | partial (wxWidgets 3.3 only; 3.2 follows the system) |
 | Polish | High-DPI SVG icons, per-monitor DPI manifest | done (Linux only verified; dark fringes on list/tree icons fixed) |
 | Polish | Flat tabs with accent bar, framed active pane, quick filter in the navigation row, modern tree style | done (Linux GTK light/dark and Windows build under Wine checked by screenshot) |

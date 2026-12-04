@@ -40,8 +40,8 @@ ConflictDialog::ConflictDialog(wxWindow* parent, const ConflictInfo& info)
     top->Add(all_, 0, wxALL, 10);
 
     auto* row = new wxBoxSizer(wxHORIZONTAL);
-    const auto add = [&](const wxString& label, Resolution r, bool enabled = true) {
-        auto* b = new wxButton(this, wxID_ANY, label);
+    const auto add = [&](const wxString& label, Resolution r, bool enabled = true, int id = wxID_ANY) {
+        auto* b = new wxButton(this, id, label);
         b->Enable(enabled);
         b->Bind(wxEVT_BUTTON, [this, r](wxCommandEvent&) {
             decision_ = {r, all_->GetValue()};
@@ -51,11 +51,13 @@ ConflictDialog::ConflictDialog(wxWindow* parent, const ConflictInfo& info)
         return b;
     };
     add(_("&Overwrite"), Resolution::Overwrite, !info.sameFile);
-    add(_("&Skip"), Resolution::Skip);
+    auto* skip = add(_("&Skip"), Resolution::Skip);
     add(_("&Rename"), Resolution::Rename);
     add(_("Keep &newer"), Resolution::KeepNewer, !info.sameFile);
     add(_("Keep &larger"), Resolution::KeepLarger, !info.sameFile);
-    add(_("&Cancel"), Resolution::Cancel);
+    add(_("&Cancel"), Resolution::Cancel, true, wxID_CANCEL);  // Escape presses it
+    skip->SetDefault();  // Enter never overwrites by accident
+    skip->SetFocus();
     top->Add(row, 0, wxALIGN_CENTER | wxALL, 6);
     SetSizerAndFit(top);
     CentreOnParent();
@@ -65,7 +67,11 @@ ConflictDialog::ConflictDialog(wxWindow* parent, const ConflictInfo& info)
 ConflictDecision UiConflictResolver::resolve(const ConflictInfo& info) {
     auto promise = std::make_shared<std::promise<ConflictDecision>>();
     auto future = promise->get_future();
-    post_([=, parent = parent_] {
+    post_([=, parent = parent_, cancelled = cancelled_] {
+        if (cancelled && cancelled->load()) {  // the job gave up while this waited in the event queue
+            promise->set_value({Resolution::Cancel, false});
+            return;
+        }
         ConflictDialog dlg(parent, info);
         dlg.ShowModal();
         promise->set_value(dlg.decision());

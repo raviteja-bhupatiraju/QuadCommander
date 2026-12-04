@@ -56,6 +56,15 @@ TEST_CASE("batch rename: swaps go through temporary names") {
     CHECK(steps[0].to != "b");
 }
 
+TEST_CASE("batch rename: temporary names stay short for long file names") {
+    const std::string longName(250, 'x');
+    std::vector<qc::RenamePreviewRow> rows{{longName, "b", true, ""}, {"b", longName, true, ""}};
+    for (const auto& s : qc::plan_rename_steps(rows)) {
+        CHECK(s.from.size() <= 250);
+        CHECK(s.to.size() <= 250);
+    }
+}
+
 TEST_CASE("search by name, size and content in a temp tree; symlink loops are not followed") {
     const auto root = fs::temp_directory_path() / ("qc_search_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     fs::create_directories(root / "sub" / "deep");

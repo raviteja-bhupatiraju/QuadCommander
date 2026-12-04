@@ -149,6 +149,10 @@ void normalize(Session& s) {
     }
     s.panels.treeWidth = std::clamp(s.panels.treeWidth, 80, 1500);
     s.panels.terminalHeight = std::clamp(s.panels.terminalHeight, 80, 2000);
+    if (s.window.x <= -30000 || s.window.y <= -30000) {  // Windows parks a minimized window near -32000: unreachable when restored
+        s.window.x = WindowGeometry{}.x;
+        s.window.y = WindowGeometry{}.y;
+    }
     s.window.width = std::max(s.window.width, 200);
     s.window.height = std::max(s.window.height, 150);
 }
@@ -259,7 +263,8 @@ void read_tab(Reader& r, const IniDoc& doc, const std::string& sec, TabState& ta
     tab.filterText = r.text(sec, "filter", "");
     r.number(sec, "icon_size", tab.iconSize, 0, 1024);
     std::size_t terminals = 0;
-    r.number(sec, "terminals", terminals, 0, 16);
+    r.number(sec, "terminals", terminals, 0, 1'000'000);
+    terminals = std::min<std::size_t>(terminals, 16);
     for (std::size_t k = 0; k < terminals; ++k) {
         const auto key = "terminal." + std::to_string(k);
         tab.terminals.push_back({r.text(sec, key + ".shell", ""), r.text(sec, key + ".label", "")});
@@ -311,7 +316,8 @@ SessionParse load_layout(std::string_view text) {
     for (std::size_t p = 0; p < s.panes.size(); ++p) {
         auto& pane = s.panes[p];
         std::size_t tabs = 1;
-        r.number(pane_section(p), "tabs", tabs, 1, static_cast<std::int64_t>(kMaxTabsPerPane));
+        r.number(pane_section(p), "tabs", tabs, 1, 1'000'000);
+        tabs = std::min(tabs, kMaxTabsPerPane);  // too many: keep the first ones rather than dropping them all
         r.number(pane_section(p), "active_tab", pane.activeTab, 0, 1000);
         pane.dock = r.text(pane_section(p), "dock", "");
         pane.tabs.assign(tabs, TabState{});

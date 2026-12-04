@@ -172,8 +172,15 @@ public:
     }
 
     bool is_case_sensitive_fs(const fs::path& p) const override {
-        const auto vols = volumes(false);
-        const auto* v = volume_for_path(vols, fs::absolute(p));
+        std::vector<Volume> vols;  // mount point and type only: labels and removable flags cost disk reads
+        for (const auto& m : user_mounts(read_text("/proc/self/mountinfo"))) {
+            Volume v;
+            v.mount = from_utf8(m.mount_point);
+            v.fs_type = m.fs_type;
+            vols.push_back(std::move(v));
+        }
+        std::error_code ec;
+        const auto* v = volume_for_path(vols, fs::absolute(p, ec));
         return v ? fs_type_case_sensitive(v->fs_type, OsKind::Linux) : true;
     }
 
