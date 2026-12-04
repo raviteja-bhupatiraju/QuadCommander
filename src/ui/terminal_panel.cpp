@@ -755,13 +755,22 @@ void TerminalPanel::paint() {
     if (!runs.empty()) {
         std::unique_ptr<wxGraphicsContext> gc(wxGraphicsContext::CreateFromUnknownDC(dc));
         if (gc) {
+            // A graphics font (a DirectWrite/Pango object) is built once per style and colour in this
+            // paint, not for each of the hundreds of runs on a screen.
+            std::map<std::uint64_t, wxGraphicsFont> fonts;
             for (const auto& run : runs) {
                 if (run.symbol) { continue; }  // drawn below: Direct2D cannot see the privately loaded symbols font
-                wxFont f = run.bold ? bold_ : font_;
-                if (run.italic) { f = f.Italic(); }
-                if (run.underline) { f.SetUnderlined(true); }
-                if (run.strike) { f.SetStrikethrough(true); }
-                gc->SetFont(f, run.fg);
+                const std::uint64_t key = (static_cast<std::uint64_t>(run.fg.GetRGB()) << 8) | (run.bold ? 1u : 0u) | (run.italic ? 2u : 0u) |
+                                          (run.underline ? 4u : 0u) | (run.strike ? 8u : 0u);
+                auto it = fonts.find(key);
+                if (it == fonts.end()) {
+                    wxFont f = run.bold ? bold_ : font_;
+                    if (run.italic) { f = f.Italic(); }
+                    if (run.underline) { f.SetUnderlined(true); }
+                    if (run.strike) { f.SetStrikethrough(true); }
+                    it = fonts.emplace(key, gc->CreateFont(f, run.fg)).first;
+                }
+                gc->SetFont(it->second);
                 gc->DrawText(run.text, run.at.x, run.at.y);
             }
         }

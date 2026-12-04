@@ -1,4 +1,6 @@
 #include "self_test.hpp"
+#include "tool_dialogs.hpp"
+#include "qc/search.hpp"
 #include "wx_all.hpp"
 
 #ifdef _WIN32
@@ -399,6 +401,27 @@ private:
         const auto session = frame_.capture_session();
         const auto reparsed = load_layout(save_layout(session));
         check(!reparsed.usedDefaults && reparsed.session == session, "session text round trip");
+
+        // --- a search-results tab has no folder model: nothing may dereference it (this used to crash on the next idle)
+        {
+            auto& pane = frame_.active();
+            SearchSpec spec;
+            spec.root = root;
+            auto* view = new ui::SearchResultsView(&frame_, frame_.view_context(), spec);
+            const int before = pane.tab_count();
+            pane.add_search_tab("Search: test", view);
+            wxYield();
+            check(pane.tab_count() == before + 1 && pane.current_search_page() != nullptr, "a search-results tab is opened and selected");
+            bool survived = true;
+            for (const auto& id : reg.ids()) { survived = survived && (reg.is_enabled(id) || true); }  // every enable check runs
+            check(survived && !reg.is_enabled("file.delete") && !reg.is_enabled("edit.copy"), "commands that need a selection are off on a search tab");
+            check(!pane.path().empty(), "the pane still has a folder to answer path() with");
+            check(!reg.run("file.delete") , "Delete on a search tab does nothing");
+            wxYield();
+            pane.close_tab(pane.tab_count() - 1);
+            wxYield();
+            check(pane.current_search_page() == nullptr, "closing the search tab returns to the folder tabs");
+        }
 
         // --- a terminal size the user sets is what the saved session records
         frame_.terminal_resized(333);

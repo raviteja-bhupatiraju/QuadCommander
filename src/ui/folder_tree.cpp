@@ -148,6 +148,27 @@ void FolderTree::set_roots(const std::vector<Root>& roots) {
     Refresh();
 }
 
+void FolderTree::refresh_folder(const std::filesystem::path& dir) {
+    const auto target = dir.lexically_normal();
+    std::function<bool(const wxTreeItemId&)> visit = [&](const wxTreeItemId& parent) {
+        wxTreeItemIdValue cookie;
+        for (auto child = GetFirstChild(parent, cookie); child.IsOk(); child = GetNextChild(parent, cookie)) {
+            auto* n = node(child);
+            if (!n) { continue; }
+            if (n->path.lexically_normal() == target) {
+                if (n->loaded) {  // only folders already listed are stale; the others list on first expand
+                    n->loaded = false;
+                    load_children(child);  // replaces the children when the listing arrives: no flash meanwhile
+                }
+                return true;
+            }
+            if (n->loaded && target.string().starts_with(n->path.lexically_normal().string()) && visit(child)) { return true; }
+        }
+        return false;
+    };
+    visit(GetRootItem());
+}
+
 void FolderTree::load_children(const wxTreeItemId& id) {
     auto* n = node(id);
     if (!n || n->loaded || n->loading) {
@@ -158,13 +179,14 @@ void FolderTree::load_children(const wxTreeItemId& id) {
     const auto fsys = ctx_.fs;
     const auto post = ctx_.post;
     const auto weak = alive_.token();
+    const bool showHidden = ctx_.showHidden;
     ctx_.pool->submit([=, this] {
         auto interner = std::make_shared<StringInterner>();
         DirListing listing(interner);
         fsys->list(dir, *interner, [&](EntryBatch&& b) { listing.append(std::move(b)); }, {}, 4096);
         auto names = std::make_shared<std::vector<std::string>>();
         for (std::size_t i = 0; i < listing.size(); ++i) {
-            if (listing[i].is_dir() && !(listing[i].flags & kHidden)) {
+            if (listing[i].is_dir() && (showHidden || !(listing[i].flags & kHidden))) {
                 names->emplace_back(listing.name(i));
             }
         }

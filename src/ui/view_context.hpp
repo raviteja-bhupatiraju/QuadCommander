@@ -50,6 +50,7 @@ struct ViewContext {
     std::string terminalFont;  // "" = automatic
     bool terminalOnRight = false;
     int terminalSizeDip = 260;
+    bool showHidden = false;  // hidden folders also appear in the folder tree
 };
 
 }  // namespace qc::ui

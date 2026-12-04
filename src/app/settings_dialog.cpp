@@ -78,7 +78,7 @@ private:
 }  // namespace
 
 SettingsDialog::SettingsDialog(wxWindow* parent, AppContext& app, ui::CommandRegistry& commands)
-    : wxDialog(parent, wxID_ANY, _("Settings"), wxDefaultPosition, wxSize(720, 560), wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER),
+    : wxDialog(parent, wxID_ANY, _("Settings"), wxDefaultPosition, wxWindow::FromDIP(wxSize(720, 560), parent), wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER),
       app_(app), commands_(commands), work_(app.settings) {
     auto* book = new wxNotebook(this, wxID_ANY);
     book->AddPage(general_page(book), _("General"));

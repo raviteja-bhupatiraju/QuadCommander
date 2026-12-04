@@ -269,7 +269,7 @@ SettingsParse parse_settings(std::string_view text) {
     r.flag("terminal", "dock_right", s.terminal.dockRight);
     r.text("terminal", "font", s.terminal.fontFace);
     int capacity = static_cast<int>(s.folderViews.capacity());
-    r.integer("folder_views", "capacity", capacity, 0, 100000);
+    r.integer("folder_views", "capacity", capacity, 0, 5000);  // load and save scan this section linearly: a huge value made them quadratic
     s.folderViews.set_capacity(static_cast<std::size_t>(capacity));
     read_folder_views(r, doc, s.folderViews);
     read_rules(r, s);

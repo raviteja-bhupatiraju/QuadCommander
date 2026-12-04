@@ -77,6 +77,8 @@ public:
     SearchSpec spec() const;
 
 private:
+    // A size or date that is filled in but not understood: the message says which, or empty when all is well.
+    wxString input_problem() const;
     std::filesystem::path root_;
     wxTextCtrl *name_, *content_, *minSize_, *maxSize_, *after_, *before_;
     wxChoice* mode_;

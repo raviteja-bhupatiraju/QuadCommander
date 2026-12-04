@@ -29,8 +29,12 @@ private:
         wxStaticText* title;
         wxStaticText* detail;
         wxGauge* gauge;
-        wxButton *pause, *cancel, *errors;
+        wxButton *pause, *cancel, *errors, *dismiss;
         bool dismissed = false;
+        // What the widgets show now: a native label or gauge is only set when it changes (every set repaints it).
+        wxString lastDetail, lastPause, lastTitle;
+        int lastGauge = -1;
+        bool lastFinished = false, lastErrors = false;
         wxLongLong finishedAt = 0;
     };
     void refresh();

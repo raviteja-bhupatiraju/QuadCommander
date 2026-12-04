@@ -244,6 +244,7 @@ MainFrame::MainFrame(AppContext& app, Session session)
     favBar_->SetSizer(new wxBoxSizer(wxHORIZONTAL));
     rootSizer->Add(favBar_, 0, wxEXPAND);
     treeSplit_ = new ui::FlatSplitter(root);
+    treeSplit_->throttle_drag();
     treeHolder_ = new wxPanel(treeSplit_);  // gutter beside the tree gives the splitter a wider grab zone
     tree_ = new ui::FolderTree(treeHolder_, ctx_);
     {
@@ -253,6 +254,7 @@ MainFrame::MainFrame(AppContext& app, Session session)
     }
     ui::forward_sash_events(treeHolder_);
     rightSplit_ = new ui::FlatSplitter(treeSplit_);
+    rightSplit_->throttle_drag();
     topPanel_ = new wxPanel(rightSplit_);
     auto* right = topPanel_;
     auto* rightSizer = new wxBoxSizer(wxHORIZONTAL);
@@ -456,6 +458,7 @@ void MainFrame::apply_settings() {
     f.SetPointSize(std::clamp(app_.settings.fontSize, 6, 48));
     SetFont(f);
     const auto& general = app_.settings.general;
+    ctx_.showHidden = general.showHidden;
     for (auto* p : all_panes()) {
         if (p) {
             p->SetFont(f);
@@ -1195,10 +1198,16 @@ void MainFrame::place_window(const WindowGeometry& g) {
 }
 
 void MainFrame::save_session_now() {
-    if (!app_.cli.safeMode) {
-        app_.save_session(capture_session());
-        save_workspaces();
+    if (app_.cli.safeMode) { return; }
+    // The autosave runs every minute: rewriting identical files (and capturing sessions) for nothing is
+    // wasted I/O on the UI thread, so only a changed session is written.
+    const auto session = capture_session();
+    const auto text = qc::save_layout(session);
+    if (text != lastSavedSession_) {
+        app_.save_session(session);
+        lastSavedSession_ = text;
     }
+    save_workspaces();
 }
 
 void MainFrame::open_paths(const std::vector<std::string>& paths) {
@@ -2160,6 +2169,7 @@ void MainFrame::flush_dirty() {
         for (const auto& d : dirs) {
             if (!p->current_search_page() && p->path().lexically_normal() == d.lexically_normal()) {
                 p->model().refresh();
+                if (showTree_ && tree_) { tree_->refresh_folder(p->path()); }
                 break;
             }
         }

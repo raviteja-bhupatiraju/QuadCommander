@@ -30,7 +30,7 @@ namespace fs = std::filesystem;
 
 PropertiesDialog::PropertiesDialog(wxWindow* parent, ViewContext& ctx, IPlatform& platform,
                                    std::vector<fs::path> paths)
-    : wxDialog(parent, wxID_ANY, _("Properties"), wxDefaultPosition, wxSize(460, -1)),
+    : wxDialog(parent, wxID_ANY, _("Properties"), wxDefaultPosition, wxWindow::FromDIP(wxSize(460, -1), parent)),
       ctx_(ctx), paths_(std::move(paths)), totals_(std::make_shared<qc::TreeTotals>()) {
     auto* grid = new wxFlexGridSizer(2, 6, 12);
     grid->AddGrowableCol(1);
@@ -121,7 +121,7 @@ void PropertiesDialog::start_size_scan() {
 
 BatchRenameDialog::BatchRenameDialog(wxWindow* parent, std::vector<RenameItem> items,
                                      std::vector<std::string> existing)
-    : wxDialog(parent, wxID_ANY, _("Batch rename"), wxDefaultPosition, wxSize(720, 560),
+    : wxDialog(parent, wxID_ANY, _("Batch rename"), wxDefaultPosition, wxWindow::FromDIP(wxSize(720, 560), parent),
                wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER),
       items_(std::move(items)), existing_(std::move(existing)) {
     auto* grid = new wxFlexGridSizer(2, 6, 8);
@@ -150,8 +150,8 @@ BatchRenameDialog::BatchRenameDialog(wxWindow* parent, std::vector<RenameItem> i
         opts->Add(w, 0, wxRIGHT | wxALIGN_CENTER_VERTICAL, 10);
     }
     start_ = new wxSpinCtrl(this, wxID_ANY, "1", wxDefaultPosition, wxSize(80, -1), wxSP_ARROW_KEYS, 0, 1000000, 1);
-    step_ = new wxSpinCtrl(this, wxID_ANY, "1", wxDefaultPosition, wxSize(70, -1), wxSP_ARROW_KEYS, 1, 10000, 1);
-    width_ = new wxSpinCtrl(this, wxID_ANY, "1", wxDefaultPosition, wxSize(70, -1), wxSP_ARROW_KEYS, 1, 12, 1);
+    step_ = new wxSpinCtrl(this, wxID_ANY, "1", wxDefaultPosition, FromDIP(wxSize(70, -1)), wxSP_ARROW_KEYS, 1, 10000, 1);
+    width_ = new wxSpinCtrl(this, wxID_ANY, "1", wxDefaultPosition, FromDIP(wxSize(70, -1)), wxSP_ARROW_KEYS, 1, 12, 1);
     auto* ctr = new wxBoxSizer(wxHORIZONTAL);
     ctr->Add(new wxStaticText(this, wxID_ANY, _("Counter start/step/digits:")), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 6);
     ctr->Add(start_, 0, wxRIGHT, 4);
@@ -276,33 +276,52 @@ SearchDialog::SearchDialog(wxWindow* parent, const fs::path& root)
     top->Add(CreateStdDialogButtonSizer(wxOK | wxCANCEL), 0, wxEXPAND | wxALL, 8);
     SetSizerAndFit(top);
     CentreOnParent();
+    // A filter that is typed but not understood must not be dropped silently (the search would then
+    // show everything): say so and keep the dialog open.
+    Bind(wxEVT_BUTTON, [this](wxCommandEvent& e) {
+        if (const auto problem = input_problem(); !problem.empty()) {
+            wxMessageBox(problem, _("Search"), wxOK | wxICON_WARNING, this);
+            return;
+        }
+        e.Skip();
+    }, wxID_OK);
 }
 
 namespace {
+// "10", "10k", "1.5 MB", "2gb": bytes, with an optional K/M/G/T unit (and a B after it).
 std::optional<std::int64_t> parse_size(const wxString& t) {
-    if (t.empty()) {
+    wxString num = t;
+    num.Trim(true).Trim(false);
+    if (num.empty()) {
         return std::nullopt;
     }
-    double v = 0;
-    wxString num = t.Strip(wxString::both);
+    num.MakeLower();
+    if (num.EndsWith("b") && num.length() > 1) { num.RemoveLast(); num.Trim(true); }  // "mb", "kb", "10 b"
     double mult = 1;
     if (!num.empty()) {
-        switch (static_cast<char>(num.Last().GetValue() | 0x20)) {
+        switch (static_cast<char>(num.Last().GetValue())) {
         case 'k': mult = 1024.0; num.RemoveLast(); break;
         case 'm': mult = 1024.0 * 1024; num.RemoveLast(); break;
         case 'g': mult = 1024.0 * 1024 * 1024; num.RemoveLast(); break;
+        case 't': mult = 1024.0 * 1024 * 1024 * 1024; num.RemoveLast(); break;
         default: break;
         }
     }
-    if (!num.ToDouble(&v)) {
+    double v = 0;
+    num.Trim(true);
+    if (!num.ToCDouble(&v) || v < 0) {  // "1.5" with a dot, whatever the locale
         return std::nullopt;
     }
     return static_cast<std::int64_t>(v * mult);
 }
 
 std::optional<std::int64_t> parse_date(const wxString& t, bool endOfDay) {
+    wxString text = t;
+    text.Trim(true).Trim(false);
+    text.Replace("/", "-");
+    text.Replace(".", "-");  // 2024/01/31 and 2024.01.31 mean 2024-01-31
     wxDateTime dt;
-    if (t.empty() || !dt.ParseISODate(t)) {
+    if (text.empty() || (!dt.ParseISODate(text) && !dt.ParseDate(text))) {  // ISO first, then the system's own date formats
         return std::nullopt;
     }
     if (endOfDay) {
@@ -312,12 +331,28 @@ std::optional<std::int64_t> parse_date(const wxString& t, bool endOfDay) {
 }
 }  // namespace
 
+wxString SearchDialog::input_problem() const {
+    for (const auto& [box, label] : {std::pair{minSize_, _("Minimum size")}, std::pair{maxSize_, _("Maximum size")}}) {
+        if (!box->GetValue().Trim().empty() && !parse_size(box->GetValue())) {
+            return wxString::Format(_("\"%s\" is not a size. Use a number with an optional unit, for example 500, 10 KB, 1.5 GB."), box->GetValue()) + "\n(" + label + ")";
+        }
+    }
+    for (const auto& [box, label] : {std::pair{after_, _("Modified after")}, std::pair{before_, _("Modified before")}}) {
+        if (!box->GetValue().Trim().empty() && !parse_date(box->GetValue(), false)) {
+            return wxString::Format(_("\"%s\" is not a date. Use year-month-day, for example 2024-01-31."), box->GetValue()) + "\n(" + label + ")";
+        }
+    }
+    return {};
+}
+
 SearchSpec SearchDialog::spec() const {
     SearchSpec s;
     s.root = root_;
     const auto modes = std::array{FilterMode::Wildcard, FilterMode::Substring, FilterMode::Regex};
     const auto text = utf8_from_wx(name_->GetValue());
-    s.name = (text.empty() || text == "*") ? Filter() : Filter(modes[static_cast<std::size_t>(mode_->GetSelection())], text);
+    auto mode = modes[static_cast<std::size_t>(mode_->GetSelection())];
+    if (mode == FilterMode::Wildcard && text.find_first_of("*?") == std::string::npos) { mode = FilterMode::Substring; }  // "report" finds report.txt
+    s.name = (text.empty() || text == "*") ? Filter() : Filter(mode, text);
     s.content = utf8_from_wx(content_->GetValue());
     s.contentCaseSensitive = caseSens_->GetValue();
     s.includeHidden = hidden_->GetValue();

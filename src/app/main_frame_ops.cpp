@@ -65,7 +65,10 @@ std::vector<fs::path> MainFrame::selection_or_focus() {
 void MainFrame::refresh_panes(bool all) {
     for (auto* p : all ? std::vector<PanePanel*>(panes_.begin(), panes_.end()) : visible_panes()) {
         for (int i = 0; i < p->tab_count(); ++i) {
-            if (i == p->active_tab() && !p->current_search_page()) { p->model().refresh(); }
+            if (i == p->active_tab() && !p->current_search_page()) {
+                p->model().refresh();
+                if (showTree_ && tree_) { tree_->refresh_folder(p->path()); }  // the tree lists a folder once: new and removed folders show up here
+            }
         }
     }
 }

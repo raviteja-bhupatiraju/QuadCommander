@@ -60,7 +60,10 @@ std::error_code spawn_detached(const std::vector<std::string>& args, const fs::p
     const std::string cwd_s = cwd.string();
 
     int fds[2];
-    if (pipe2(fds, O_CLOEXEC) != 0) return {errno, std::generic_category()};
+    // pipe() + FD_CLOEXEC (pipe2 does not exist on macOS)
+    if (::pipe(fds) != 0) return {errno, std::generic_category()};
+    ::fcntl(fds[0], F_SETFD, FD_CLOEXEC);
+    ::fcntl(fds[1], F_SETFD, FD_CLOEXEC);
     const pid_t middle = fork();
     if (middle < 0) {
         const int e = errno;

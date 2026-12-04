@@ -228,13 +228,14 @@ private:
     std::vector<ui::PanePanel*> panes_;
     ui::PaneArea* area_ = nullptr;
     ui::FolderTree* tree_ = nullptr;
-    wxSplitterWindow* treeSplit_ = nullptr;
+    ui::FlatSplitter* treeSplit_ = nullptr;
     wxPanel* treeHolder_ = nullptr;
     wxPanel* favBar_ = nullptr;
     wxToolBar* toolbar_ = nullptr;
     ui::PreviewPanel* preview_ = nullptr;
     ui::FlatSplitter* rightSplit_ = nullptr;  // holds the panes (and the preview beside them)
     wxPanel* topPanel_ = nullptr;
+    std::string lastSavedSession_;  // the session text last written: the autosave skips an unchanged one
     int treeWidthDip_ = 200, terminalHeightDip_ = 260;  // last sizes, kept while a panel is hidden
     ui::ProgressPanel* progress_ = nullptr;
     wxMenu *goMenu_ = nullptr, *favMenu_ = nullptr;

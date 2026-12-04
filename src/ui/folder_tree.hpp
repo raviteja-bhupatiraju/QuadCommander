@@ -35,6 +35,10 @@ private:
     wxTreeItemId add_node(const wxTreeItemId& parent, const wxString& label,
                           const std::filesystem::path& p);
     void load_children(const wxTreeItemId& id);
+public:
+    // The folder's subfolders were listed before: list them again (a folder was made, renamed or deleted).
+    void refresh_folder(const std::filesystem::path& dir);
+private:
     void continue_reveal();
 
     ViewContext& ctx_;

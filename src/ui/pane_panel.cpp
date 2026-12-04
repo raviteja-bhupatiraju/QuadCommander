@@ -347,6 +347,7 @@ PanePanel::PanePanel(wxWindow* parent, ViewContext& ctx, PaneHost& host, int ind
     // The folder tabs sit in a splitter whose other half, shown only when needed, holds this pane's
     // terminals.
     body_ = new FlatSplitter(this);
+    body_->throttle_drag();
     body_->SetMinimumPaneSize(FromDIP(60));
     body_->SetSashGravity(1.0);  // resizing the pane resizes the folder view, not the terminal
     termHost_ = new wxPanel(body_);

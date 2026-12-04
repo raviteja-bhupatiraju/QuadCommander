@@ -37,19 +37,23 @@ ProgressPanel::Row& ProgressPanel::row_for(const JobInfo& j) {
     Row r;
     r.panel = new wxPanel(this);
     auto* h = new wxBoxSizer(wxHORIZONTAL);
-    r.title = new wxStaticText(r.panel, wxID_ANY, wx_from_utf8(j.title), wxDefaultPosition, wxSize(260, -1), wxST_ELLIPSIZE_END);
-    r.gauge = new wxGauge(r.panel, wxID_ANY, 1000, wxDefaultPosition, wxSize(220, -1));
-    r.detail = new wxStaticText(r.panel, wxID_ANY, "", wxDefaultPosition, wxSize(300, -1), wxST_ELLIPSIZE_END);
+    r.title = new wxStaticText(r.panel, wxID_ANY, wx_from_utf8(j.title), wxDefaultPosition, wxSize(FromDIP(260), -1), wxST_ELLIPSIZE_END);
+    r.gauge = new wxGauge(r.panel, wxID_ANY, 1000, wxDefaultPosition, wxSize(FromDIP(220), -1));
+    r.detail = new wxStaticText(r.panel, wxID_ANY, "", wxDefaultPosition, wxSize(FromDIP(300), -1), wxST_ELLIPSIZE_END);
     r.pause = new wxButton(r.panel, wxID_ANY, _("Pause"), wxDefaultPosition, wxDefaultSize, wxBU_EXACTFIT);
     r.cancel = new wxButton(r.panel, wxID_ANY, _("Cancel"), wxDefaultPosition, wxDefaultSize, wxBU_EXACTFIT);
     r.errors = new wxButton(r.panel, wxID_ANY, _("Errors..."), wxDefaultPosition, wxDefaultSize, wxBU_EXACTFIT);
     r.errors->Hide();
+    r.dismiss = new wxButton(r.panel, wxID_ANY, wxString::FromUTF8("\xC3\x97"), wxDefaultPosition, wxDefaultSize, wxBU_EXACTFIT);  // ×
+    r.dismiss->SetToolTip(_("Dismiss"));
+    r.dismiss->Hide();
     h->Add(r.title, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
     h->Add(r.gauge, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
     h->Add(r.detail, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
     h->Add(r.pause, 0, wxRIGHT, 4);
     h->Add(r.cancel, 0, wxRIGHT, 4);
-    h->Add(r.errors, 0);
+    h->Add(r.errors, 0, wxRIGHT, 4);
+    h->Add(r.dismiss, 0);
     r.panel->SetSizer(h);
     sizer_->Add(r.panel, 0, wxEXPAND | wxALL, 2);
     const JobId id = j.id;
@@ -66,11 +70,19 @@ ProgressPanel::Row& ProgressPanel::row_for(const JobInfo& j) {
         queue_.cancel(id);
     });
     r.errors->Bind(wxEVT_BUTTON, [this, id](wxCommandEvent&) { if (onShowErrors) { onShowErrors(id); } });
+    r.dismiss->Bind(wxEVT_BUTTON, [this, id](wxCommandEvent&) {  // a finished job that had errors stays until the user says so
+        if (const auto it = rows_.find(id); it != rows_.end()) {
+            it->second.dismissed = true;
+            it->second.panel->Hide();
+        }
+        refresh();
+    });
     return rows_.emplace(id, std::move(r)).first->second;
 }
 
 void ProgressPanel::refresh() {
     const auto jobs = queue_.jobs();
+    if (jobs.empty() && !IsShown()) { return; }  // nothing to show, nothing to lay out: the common case
     bool any = false;
     const auto now = wxGetLocalTimeMillis();
     for (const auto& j : jobs) {
@@ -94,8 +106,9 @@ void ProgressPanel::refresh() {
         }
         any = true;
         const auto& p = j.progress;
-        r.gauge->SetValue(p.bytesTotal ? static_cast<int>(1000.0 * static_cast<double>(p.bytesDone) / static_cast<double>(p.bytesTotal))
-                                       : (finished ? 1000 : 0));
+        const int gauge = p.bytesTotal ? static_cast<int>(1000.0 * static_cast<double>(p.bytesDone) / static_cast<double>(p.bytesTotal))
+                                       : (finished ? 1000 : 0);
+        if (gauge != r.lastGauge) { r.gauge->SetValue(gauge); r.lastGauge = gauge; }
         wxString d;
         switch (j.state) {
         case JobState::Pending: d = _("Waiting..."); break;
@@ -109,18 +122,22 @@ void ProgressPanel::refresh() {
                                  eta_text(p.etaSeconds), wx_from_utf8(qc::to_utf8(p.current.filename())));
             break;
         }
-        r.detail->SetLabel(d);
-        r.pause->SetLabel(j.state == JobState::Paused ? _("Resume") : _("Pause"));
-        r.pause->Show(!finished);
-        r.cancel->Show(!finished);
-        r.errors->Show(hasErrors);
-        r.panel->Layout();
+        if (d != r.lastDetail) { r.detail->SetLabel(d); r.lastDetail = d; }
+        const wxString pauseText = j.state == JobState::Paused ? _("Resume") : _("Pause");
+        if (pauseText != r.lastPause) { r.pause->SetLabel(pauseText); r.lastPause = pauseText; }
+        if (finished != r.lastFinished || hasErrors != r.lastErrors) {  // buttons appear or go: only then lay out again
+            r.pause->Show(!finished);
+            r.cancel->Show(!finished);
+            r.errors->Show(hasErrors);
+            r.dismiss->Show(finished && hasErrors);
+            r.lastFinished = finished;
+            r.lastErrors = hasErrors;
+            r.panel->Layout();
+        }
     }
     if (any != IsShown()) {
         Show(any);
         GetParent()->Layout();
-    } else {
-        Layout();
     }
 }
 
