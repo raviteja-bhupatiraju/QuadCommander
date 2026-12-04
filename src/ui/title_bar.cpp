@@ -27,7 +27,7 @@ wxString without_mnemonic(wxString s) {
 }
 }  // namespace
 
-TitleBar::TitleBar(wxWindow* parent) : wxPanel(parent, wxID_ANY) {
+TitleBar::TitleBar(wxWindow* parent) : wxPanel(parent, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxTAB_TRAVERSAL | wxCLIP_CHILDREN) {
     SetBackgroundStyle(wxBG_STYLE_PAINT);
     SetBackgroundColour(theme::face());
     tabs_ = new WorkspaceTabs(this);
@@ -75,6 +75,7 @@ int TitleBar::bar_height() const { return std::max(FromDIP(34), GetCharHeight() 
 
 void TitleBar::set_menus(std::vector<wxString> labels) {
     menus_ = std::move(labels);
+    menuTextW_.clear();
     relayout();
     Refresh();
 }
@@ -105,8 +106,13 @@ void TitleBar::relayout() {
     const int h = sz.y;
     int x = FromDIP(6);
     menuRects_.clear();
-    for (const auto& m : menus_) {
-        const int w = GetTextExtent(without_mnemonic(m)).x + 2 * FromDIP(kMenuPadX);
+    if (menuTextW_.size() != menus_.size() || menuFont_ != GetFont()) {
+        menuFont_ = GetFont();
+        menuTextW_.clear();
+        for (const auto& m : menus_) { menuTextW_.push_back(GetTextExtent(without_mnemonic(m)).x); }
+    }
+    for (std::size_t i = 0; i < menus_.size(); ++i) {
+        const int w = menuTextW_[i] + 2 * FromDIP(kMenuPadX);
         menuRects_.emplace_back(x, FromDIP(4), w, h - FromDIP(8));
         x += w;
     }

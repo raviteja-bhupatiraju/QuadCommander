@@ -74,8 +74,8 @@ private:
     AddressBar& bar_;
 };
 
-AddressBar::AddressBar(wxWindow* parent, ViewContext& ctx) : wxPanel(parent), ctx_(ctx) {
-    crumbs_ = new wxPanel(this);
+AddressBar::AddressBar(wxWindow* parent, ViewContext& ctx) : wxPanel(parent, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxTAB_TRAVERSAL | wxCLIP_CHILDREN), ctx_(ctx) {
+    crumbs_ = new wxPanel(this, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxTAB_TRAVERSAL | wxCLIP_CHILDREN);
     crumbSizer_ = new wxBoxSizer(wxHORIZONTAL);
     crumbs_->SetSizer(crumbSizer_);
     edit_ = new wxTextCtrl(this, wxID_ANY, "", wxDefaultPosition, wxDefaultSize,

@@ -173,6 +173,9 @@ MainFrame::MainFrame(AppContext& app, Session session)
       app_(app), icons_(this), savedWorkspaces_(app.workspaces_dir()), workspaceTimer_(this), dirtyTimer_(this), autosaveTimer_(this), volumeTimer_(this), typesTimer_(this) {
 #ifdef __WXMSW__
     SetIcon(wxICON(aaaa));  // from app.rc
+    if (std::getenv("QC_COMPOSITED")) {  // experiment: Windows double-buffers the whole window tree, which removes tearing while resizing
+        ::SetWindowLongPtrW(GetHWND(), GWL_EXSTYLE, ::GetWindowLongPtrW(GetHWND(), GWL_EXSTYLE) | WS_EX_COMPOSITED);
+    }
 #else
     SetIcon(wxArtProvider::GetIcon(wxART_FOLDER, wxART_FRAME_ICON));
 #endif
@@ -245,12 +248,12 @@ MainFrame::MainFrame(AppContext& app, Session session)
             e.Skip();
         });
     }
-    favBar_ = new wxPanel(root);
+    favBar_ = new wxPanel(root, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxTAB_TRAVERSAL | wxCLIP_CHILDREN);
     favBar_->SetSizer(new wxBoxSizer(wxHORIZONTAL));
     rootSizer->Add(favBar_, 0, wxEXPAND);
     treeSplit_ = new ui::FlatSplitter(root);
     treeSplit_->throttle_drag();
-    treeHolder_ = new wxPanel(treeSplit_);  // gutter beside the tree gives the splitter a wider grab zone
+    treeHolder_ = new wxPanel(treeSplit_, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxTAB_TRAVERSAL | wxCLIP_CHILDREN);  // gutter beside the tree gives the splitter a wider grab zone
     tree_ = new ui::FolderTree(treeHolder_, ctx_);
     {
         auto* holderSizer = new wxBoxSizer(wxHORIZONTAL);
@@ -260,7 +263,7 @@ MainFrame::MainFrame(AppContext& app, Session session)
     ui::forward_sash_events(treeHolder_);
     rightSplit_ = new ui::FlatSplitter(treeSplit_);
     rightSplit_->throttle_drag();
-    topPanel_ = new wxPanel(rightSplit_);
+    topPanel_ = new wxPanel(rightSplit_, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxTAB_TRAVERSAL | wxCLIP_CHILDREN);
     auto* right = topPanel_;
     auto* rightSizer = new wxBoxSizer(wxHORIZONTAL);
     area_ = new ui::PaneArea(right);

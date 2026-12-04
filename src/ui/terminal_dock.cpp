@@ -13,8 +13,8 @@
 
 namespace qc::ui {
 
-TerminalDock::TerminalDock(wxWindow* parent) : wxPanel(parent) {
-    auto* header = new wxPanel(this);
+TerminalDock::TerminalDock(wxWindow* parent) : wxPanel(parent, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxTAB_TRAVERSAL | wxCLIP_CHILDREN) {
+    auto* header = new wxPanel(this, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxTAB_TRAVERSAL | wxCLIP_CHILDREN);
     auto* title = new wxStaticText(header, wxID_ANY, _("Terminal"));
     auto* add = new wxButton(header, wxID_ANY, _("+ New tab"), wxDefaultPosition, wxDefaultSize, wxBU_EXACTFIT | wxBORDER_NONE);
     auto* pick = new wxBitmapButton(header, wxID_ANY, icon_bundle("chevron-down", icon_ink()), wxDefaultPosition, wxDefaultSize,

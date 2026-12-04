@@ -22,6 +22,7 @@
 
 #include "main_frame.hpp"
 #include "settings_dialog.hpp"
+#include "perf.hpp"
 #include "qc/path_util.hpp"
 
 namespace qc::app {
@@ -109,6 +110,19 @@ private:
         settle();
         for (std::size_t i = 0; i < 4; ++i) {
             std::printf("  pane %zu: path=%s rows=%zu loading=%d\n", i, frame_.pane(i).path().string().c_str(), frame_.pane(i).model().row_count(), frame_.pane(i).model().loading());
+        }
+        if (std::getenv("QC_RESIZE_BENCH")) {  // dev aid (with QC_PERF=1): a storm of window sizes, as a drag-resize makes
+            frame_.Show();
+            const auto start = Clock::now();
+            for (int i = 0; i < 300; ++i) {
+                {
+                    ui::perf::Scope sc("bench.resize");
+                    frame_.SetSize(900 + (i * 37) % 500, 560 + (i * 53) % 300);
+                    frame_.Update();
+                }
+                wxYield();
+            }
+            std::printf("  resize bench: 300 sizes in %.0f ms\n", std::chrono::duration<double, std::milli>(Clock::now() - start).count());
         }
         if (const char* shot = std::getenv("QC_SCREENSHOT")) {  // dev aid: dump the window to a PNG
             frame_.Raise();

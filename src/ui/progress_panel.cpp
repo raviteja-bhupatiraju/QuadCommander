@@ -22,7 +22,7 @@ wxString eta_text(double s) {
 }  // namespace
 
 ProgressPanel::ProgressPanel(wxWindow* parent, OperationQueue& queue)
-    : wxPanel(parent), queue_(queue), timer_(this) {
+    : wxPanel(parent, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxTAB_TRAVERSAL | wxCLIP_CHILDREN), queue_(queue), timer_(this) {
     sizer_ = new wxBoxSizer(wxVERTICAL);
     SetSizer(sizer_);
     Bind(wxEVT_TIMER, [this](wxTimerEvent&) { refresh(); });

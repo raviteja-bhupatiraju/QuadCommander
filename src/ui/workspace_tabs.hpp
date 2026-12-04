@@ -17,6 +17,7 @@ public:
         wxString label;
         wxString tooltip;
         bool dirty = false;
+        mutable int textWidth = -1;  // measured label width; reset with the font (measuring is slow, layout runs on every resize)
     };
 
     explicit WorkspaceTabs(wxWindow* parent);

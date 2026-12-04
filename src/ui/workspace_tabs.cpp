@@ -28,6 +28,12 @@ WorkspaceTabs::WorkspaceTabs(wxWindow* parent)
         Refresh();
         e.Skip();
     });
+    const auto fontChanged = [this](wxEvent& e) {
+        for (const auto& it : items_) { it.textWidth = -1; }
+        e.Skip();
+    };
+    Bind(wxEVT_DPI_CHANGED, fontChanged);
+    Bind(wxEVT_SYS_COLOUR_CHANGED, fontChanged);
     Bind(wxEVT_MOTION, [this](wxMouseEvent& e) {
         const auto t = tab_at(e.GetPosition());
         const bool onClose = t && slots_[*t].close.Contains(e.GetPosition());
@@ -98,7 +104,8 @@ int WorkspaceTabs::tab_height() const { return std::max(GetCharHeight() + FromDI
 
 int WorkspaceTabs::natural_tab_width(const Item& item) const {
     // A little slack: the graphics context measures anti-aliased text slightly wider.
-    const int text = std::min(GetTextExtent(item.label).x + FromDIP(4), FromDIP(kMaxLabel));
+    if (item.textWidth < 0) { item.textWidth = GetTextExtent(item.label).x; }
+    const int text = std::min(item.textWidth + FromDIP(4), FromDIP(kMaxLabel));
     return FromDIP(kPadX) + FromDIP(kDot) + FromDIP(kGap) + text + FromDIP(kGap) + FromDIP(kClose) + FromDIP(kPadX) / 2;
 }
 

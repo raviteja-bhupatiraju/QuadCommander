@@ -91,7 +91,7 @@ private:
     bool userDrag_ = false;
 };
 
-PaneArea::PaneArea(wxWindow* parent) : wxPanel(parent) { SetSizer(new wxBoxSizer(wxVERTICAL)); }
+PaneArea::PaneArea(wxWindow* parent) : wxPanel(parent, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxTAB_TRAVERSAL | wxCLIP_CHILDREN) { SetSizer(new wxBoxSizer(wxVERTICAL)); }
 
 RatioSplitter* PaneArea::split(wxWindow* parent, bool vertical, wxWindow* a, wxWindow* b, double ratio) {
     auto* s = new RatioSplitter(parent, vertical, ratio);

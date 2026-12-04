@@ -55,7 +55,7 @@ private:
 };
 
 struct PanePanel::TabPage : public wxPanel {
-    TabPage(wxWindow* parent) : wxPanel(parent) {}
+    TabPage(wxWindow* parent) : wxPanel(parent, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxTAB_TRAVERSAL | wxCLIP_CHILDREN) {}
     std::shared_ptr<PaneModel> model;
     FileListView* details = nullptr;
     GridView* grid = nullptr;
@@ -350,7 +350,7 @@ PanePanel::PanePanel(wxWindow* parent, ViewContext& ctx, PaneHost& host, int ind
     body_->throttle_drag();
     body_->SetMinimumPaneSize(FromDIP(60));
     body_->SetSashGravity(1.0);  // resizing the pane resizes the folder view, not the terminal
-    termHost_ = new wxPanel(body_);
+    termHost_ = new wxPanel(body_, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxTAB_TRAVERSAL | wxCLIP_CHILDREN);
     termHost_->SetSizer(new wxBoxSizer(wxVERTICAL));
     termHost_->Hide();
     tabs_ = new wxAuiNotebook(body_, wxID_ANY, wxDefaultPosition, wxDefaultSize,
@@ -464,7 +464,8 @@ PanePanel::PanePanel(wxWindow* parent, ViewContext& ctx, PaneHost& host, int ind
     SetBackgroundStyle(wxBG_STYLE_PAINT);
     Bind(wxEVT_PAINT, [this](wxPaintEvent&) {
         perf::Scope perfScope("pane.paint");
-        wxAutoBufferedPaintDC dc(this);
+        // Children cover everything but the margin: paint straight to the window, no full-size buffer.
+        wxPaintDC dc(this);
         dc.SetBackground(wxBrush(theme::face()));
         dc.Clear();
         if (!active_) {

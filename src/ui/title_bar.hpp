@@ -45,6 +45,8 @@ private:
 
     std::vector<wxString> menus_;
     std::vector<wxRect> menuRects_;
+    std::vector<int> menuTextW_;  // measured label widths (cached: relayout runs on every resize)
+    wxFont menuFont_;
     wxRect minRect_, maxRect_, closeRect_, titleRect_;
     wxString title_;
     WorkspaceTabs* tabs_;
@@ -59,7 +61,7 @@ private:
 class CaptionPassPanel : public wxPanel {
 public:
     CaptionPassPanel(wxWindow* parent, std::function<bool(wxPoint screen)> isCaption)
-        : wxPanel(parent, wxID_ANY), isCaption_(std::move(isCaption)) {}
+        : wxPanel(parent, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxTAB_TRAVERSAL | wxCLIP_CHILDREN), isCaption_(std::move(isCaption)) {}
 #ifdef __WXMSW__
     WXLRESULT MSWWindowProc(WXUINT msg, WXWPARAM wParam, WXLPARAM lParam) override;
 #endif
