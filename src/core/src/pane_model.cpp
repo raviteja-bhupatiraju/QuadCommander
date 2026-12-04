@@ -41,6 +41,7 @@ void PaneModel::notify(const std::function<void(PaneObserver&)>& f) {
 
 void PaneModel::navigate(const fs::path& p, bool recordHistory) {
     prevPath_ = path_;
+    if (recordHistory) { autoFallback_ = false; }  // a navigation the user asked for
     path_ = p.lexically_normal();
     if (path_.has_filename() == false && path_ != path_.root_path()) {
         path_ = path_.parent_path();  // strip a trailing separator
@@ -166,6 +167,7 @@ void PaneModel::on_done(std::uint64_t gen, std::error_code ec) {
         stamp_sizes(*pending_);
         listing_ = pending_;
     }
+    autoFallback_ = false;
     if (recordHistory_ && mode_ == Mode::Navigate) {
         history_.visit(path_);
     }
@@ -182,7 +184,8 @@ void PaneModel::handle_load_error(std::error_code ec) {
     notify([&](PaneObserver& o) { o.on_error(failed, ec, notice); });
     if (vanished && can_up()) {
         navigate(path_.parent_path());  // nearest existing parent, found one step per round trip
-    } else if (!vanished && !prevPath_.empty() && prevPath_ != failed) {
+    } else if (!vanished && mode_ == Mode::Navigate && !autoFallback_ && !prevPath_.empty() && prevPath_ != failed) {
+        autoFallback_ = true;  // once: if that folder fails too (a dropped share), stay and show the message
         navigate(fs::path(prevPath_), false);  // stay where we were (copy: navigate() rewrites prevPath_)
     }
 }
@@ -227,7 +230,7 @@ void PaneModel::prune_selection() {
     }
     // Only visible rows stay selected: an item hidden by the filter or the hidden-files setting
     // must never be acted on while the user cannot see it.
-    std::unordered_set<std::string> existing;
+    NameSet existing;
     for (std::size_t r = 0; r < view_.size(); ++r) {
         if (std::string n(name(r)); selected_.contains(n)) {
             existing.insert(std::move(n));
@@ -276,7 +279,7 @@ std::optional<std::size_t> PaneModel::row_of(std::string_view n) const {
 // ---- selection ----------------------------------------------------------------------------
 
 bool PaneModel::is_selected(std::size_t row) const {
-    return !selected_.empty() && row < view_.size() && selected_.contains(std::string(name(row)));
+    return !selected_.empty() && row < view_.size() && selected_.contains(name(row));
 }
 
 void PaneModel::select_only(std::size_t row) {
@@ -327,7 +330,7 @@ void PaneModel::select_none() {
 }
 
 void PaneModel::invert_selection() {
-    std::unordered_set<std::string> next;
+    NameSet next;
     for (std::size_t r = 0; r < view_.size(); ++r) {
         const std::string n(name(r));
         if (!selected_.contains(n)) {
@@ -375,7 +378,7 @@ std::int64_t PaneModel::selected_bytes() const {
     std::int64_t total = 0;
     for (std::size_t r = 0; r < view_.size() && !selected_.empty(); ++r) {
         const auto& e = entry(r);
-        if ((!e.is_dir() || (e.flags & kSizeKnown)) && selected_.contains(std::string(name(r)))) {
+        if ((!e.is_dir() || (e.flags & kSizeKnown)) && selected_.contains(name(r))) {
             total += entry(r).size;
         }
     }
@@ -383,18 +386,21 @@ std::int64_t PaneModel::selected_bytes() const {
 }
 
 std::int64_t PaneModel::shown_bytes() const {
+    if (shownBytesGen_ == viewGen_) { return shownBytesCache_; }  // the status line asks on every selection change
     std::int64_t total = 0;
     for (std::size_t r = 0; r < view_.size(); ++r) {
         const auto& e = entry(r);
         if (!e.is_dir() || (e.flags & kSizeKnown)) { total += e.size; }
     }
+    shownBytesGen_ = viewGen_;
+    shownBytesCache_ = total;
     return total;
 }
 
 std::vector<std::string> PaneModel::selected_names() const {
     std::vector<std::string> out;
     for (std::size_t r = 0; r < view_.size() && out.size() < selected_.size(); ++r) {
-        if (selected_.contains(std::string(name(r)))) {
+        if (selected_.contains(name(r))) {
             out.emplace_back(name(r));
         }
     }

@@ -140,7 +140,9 @@ void normalize(Session& s) {
     }
     s.activePane = std::min(s.activePane, s.panes.size() - 1);
     const auto defaults = default_splitters(s.layout);
+    const auto have = s.splitters.size();
     s.splitters.resize(defaults.size());
+    for (std::size_t i = have; i < defaults.size(); ++i) { s.splitters[i] = defaults[i]; }  // a short list is completed, not zero-filled
     for (std::size_t i = 0; i < defaults.size(); ++i) {
         // NaN fails both comparisons of clamp, so test it explicitly.
         s.splitters[i] = s.splitters[i] == s.splitters[i] ? std::clamp(s.splitters[i], kMinFraction, kMaxFraction) : defaults[i];

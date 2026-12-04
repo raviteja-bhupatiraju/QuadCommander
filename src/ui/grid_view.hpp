@@ -1,6 +1,7 @@
 // List / icon / thumbnail views: a custom virtual grid that paints only the visible cells and
 // shares the pane's PaneModel (selection, sort, filter) with the details view.
 #pragma once
+#include "alive.hpp"
 #include <wx/scrolwin.h>
 
 #include <functional>
@@ -57,6 +58,7 @@ public:
     void on_selection_changed() override { Refresh(false); }
 
 private:
+    Alive alive_;
     struct Geometry { int cellW, cellH, cols; };
     Geometry geometry() const;
     void relayout();

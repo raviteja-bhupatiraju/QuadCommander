@@ -1,6 +1,7 @@
 // One of the (up to four) panes: address bar, navigation buttons, volume menu, tabs, filter box
 // and status line. All state is per pane: path, history, view mode, sort, filter, selection, tabs.
 #pragma once
+#include "alive.hpp"
 #include <wx/panel.h>
 #include <wx/timer.h>
 
@@ -61,7 +62,7 @@ class PaneHost {
 public:
     virtual ~PaneHost() = default;
     virtual void pane_activated(PanePanel* pane) = 0;
-    virtual void pane_navigated(PanePanel* pane) = 0;  // active tab's path changed
+    virtual void pane_navigated(PanePanel* pane, bool tabSwitch = false) = 0;  // active tab's path changed (or another tab was selected)
     virtual void pane_changed() = 0;                   // something worth persisting changed
     virtual void selection_changed(PanePanel* pane) = 0;
     virtual void show_context_menu(PanePanel* pane, wxPoint screenPos, bool onItem) = 0;
@@ -84,6 +85,7 @@ public:
     ~PanePanel() override;
 
     int index() const noexcept { return index_; }
+    std::weak_ptr<void> alive_token() const { return alive_.token(); }  // for work that finishes on another thread
     void restore(const PaneState& s, std::function<std::string(const std::filesystem::path&)> fallback = {});
     PaneState state() const;
     void set_active(bool active);
@@ -91,6 +93,7 @@ public:
 
     // ---- current tab
     PaneModel& model();
+    void set_show_hidden_everywhere(bool hidden, bool system);  // every folder tab, not only the visible one
     std::shared_ptr<PaneModel> model_ptr();
     const std::filesystem::path& path() const { return const_cast<PanePanel*>(this)->model().path(); }
     void navigate(const std::filesystem::path& p);
@@ -143,6 +146,7 @@ public:
     void sync_chrome();  // update address bar, buttons, status after the active model changed
 
 private:
+    Alive alive_;
     struct TabPage;
     TabPage* page_at(int index) const;
     TabPage* current_page() const;
@@ -204,6 +208,8 @@ private:
     bool start_pending(const void* tabId);
     // Tabs docked side by side are rebuilt once the pane has its real size: split while it is still
     // unsized and the strips come out collapsed (invisible until the next dock re-lays them out).
+    wxTimer noticeTimer_;  // clears the status-line error message
+    std::shared_ptr<PaneModel> fallback_;  // answers model() when no folder tab exists
     std::string pendingDock_;
     void apply_pending_dock();
 public:

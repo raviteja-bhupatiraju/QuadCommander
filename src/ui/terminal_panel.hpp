@@ -6,6 +6,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -82,7 +83,9 @@ private:
     wxString label_;
     std::unique_ptr<Pty> pty_;
     term::Screen screen_{80, 24};
-    std::mutex mu_;                // guards pending_ and flushQueued_ (filled by the reader thread)
+    std::mutex mu_;                // guards pending_, flushQueued_ and closing_ (filled by the reader thread)
+    std::condition_variable spaceCv_;  // the reader waits here while the UI is behind (output backpressure)
+    bool closing_ = false;
     std::string pending_;
     bool flushQueued_ = false;
     std::atomic<bool> exited_{false};

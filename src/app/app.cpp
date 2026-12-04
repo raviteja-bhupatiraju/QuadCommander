@@ -75,6 +75,19 @@ void QcApp::OnAssertFailure(const wxChar* file, int line, const wxChar* func, co
 }
 #endif
 
+bool QcApp::OnExceptionInMainLoop() {
+    try {
+        throw;
+    } catch (const std::exception& e) {
+        qc::log(LogLevel::Error, std::string("unhandled exception in an event handler: ") + e.what());
+    } catch (...) {
+        qc::log(LogLevel::Error, "unhandled exception of unknown type in an event handler");
+    }
+    return true;  // the loop goes on
+}
+
+void QcApp::OnUnhandledException() { OnExceptionInMainLoop(); }
+
 bool QcApp::OnInit() {
     delete wxLog::SetActiveTarget(new FileLogTarget);
     // Command line: parse as UTF-8 strings, never through wx's own parser.
@@ -103,7 +116,7 @@ bool QcApp::OnInit() {
 
     // Config location: portable (flag file next to the executable or --portable) or per-user.
     std::error_code ec;
-    const fs::path exeDir = fs::path(ui::utf8_from_wx(wxStandardPaths::Get().GetExecutablePath())).parent_path();
+    const fs::path exeDir = qc::from_utf8(ui::utf8_from_wx(wxStandardPaths::Get().GetExecutablePath())).parent_path();  // UTF-8 -> path the portable way: not the ANSI code page
     ctx_->portable = cli.portable || fs::exists(exeDir / "portable.flag", ec);
     ctx_->configDir = ctx_->portable ? exeDir / "data" : ctx_->platform->config_dir();
     if (cli.selfTest) {
@@ -124,6 +137,11 @@ bool QcApp::OnInit() {
     install_file_logging(ctx_->log_file(), static_cast<Verbosity>(static_cast<int>(ctx_->settings.logVerbosity)));
     if (std::getenv("QC_LOG_DEBUG")) { set_verbosity(Verbosity::Debug); }  // troubleshooting aid
     for (const auto& e : sp.errors) { qc::log(LogLevel::Warn, "settings: " + e); }
+    if (!ctx_->cli.safeMode && sp.usedDefaults) {  // unusable: keep it rather than overwrite it with defaults at exit
+        if (const auto kept = quarantine_file(ctx_->settings_file()); !kept.empty()) {
+            qc::log(LogLevel::Warn, "settings file could not be read; kept as " + qc::to_utf8(kept));
+        }
+    }
     qc::log(LogLevel::Info, std::string("Quad Commander ") + QC_VERSION + " starting");
     if (!ctx_->cli.safeMode) {
         if (auto text = read_text_file(ctx_->favorites_file())) {
@@ -132,6 +150,11 @@ bool QcApp::OnInit() {
         }
     }
 
+    // Paths given relative ("qc docs", "qc .") mean this shell's folder, not the running instance's.
+    for (auto& p : ctx_->cli.paths) {
+        std::error_code abs;
+        if (const auto full = fs::absolute(qc::from_utf8(p), abs); !abs) { p = qc::to_utf8(full.lexically_normal()); }
+    }
     // Single instance: forward paths to the running one.
     if (!ctx_->cli.newInstance && !instance_.acquire(ctx_->configDir, ctx_->cli.paths)) {
         return false;
@@ -156,7 +179,11 @@ bool QcApp::OnInit() {
     if (!ctx_->cli.safeMode && ctx_->settings.startup == StartupBehavior::RestoreSession) {
         if (auto text = read_text_file(ctx_->session_file())) {
             auto parsed = load_layout(*text);
-            if (!parsed.usedDefaults) { session = parsed.session; }
+            if (!parsed.usedDefaults) {
+                session = parsed.session;
+            } else if (const auto kept = quarantine_file(ctx_->session_file()); !kept.empty()) {
+                qc::log(LogLevel::Warn, "session file could not be read; kept as " + qc::to_utf8(kept));
+            }
         }
     }
     {

@@ -98,8 +98,14 @@ void MainFrame::delete_selection(bool permanent) {
     const auto& c = app_.settings.confirm;
     const bool ask = permanent ? c.deletePermanent : c.deleteToTrash;
     if (ask) {
-        const wxString msg = permanent ? wxString::Format(_("Permanently delete %zu item(s)? This cannot be undone."), sources.size())
-                                       : wxString::Format(_("Move %zu item(s) to the trash?"), sources.size());
+        // Name what is affected: the item itself for one, the first few for several.
+        wxString names;
+        for (std::size_t i = 0; i < std::min<std::size_t>(sources.size(), 5); ++i) {
+            names += "\n   " + ui::wx_from_utf8(qc::to_utf8(sources[i].filename()));
+        }
+        if (sources.size() > 5) { names += wxString::Format(_("\n   ... and %zu more"), sources.size() - 5); }
+        const wxString msg = permanent ? wxString::Format(_("Permanently delete these %zu item(s)? This cannot be undone.%s"), sources.size(), names)
+                                       : wxString::Format(_("Move these %zu item(s) to the trash?%s"), sources.size(), names);
         if (wxMessageBox(msg, _("Confirm delete"), wxYES_NO | wxICON_QUESTION, this) != wxYES) { return; }
     }
     start_operation(permanent ? OpKind::DeletePermanent : OpKind::Delete, std::move(sources), {});

@@ -188,3 +188,24 @@ TEST_CASE("terminal: keys as xterm sends them") {
     CHECK(qc::term::encode_paste("a\r\nb\nc", false) == "a\rb\rc");
     CHECK(qc::term::encode_paste("x", true) == "\x1b[200~x\x1b[201~");
 }
+
+TEST_CASE("terminal: SGR sub-parameters, REP, paste sanitising, bad UTF-8") {
+    Screen s(20, 3);
+    s.feed("\x1b[1mB\x1b[4:3mC");  // curly underline keeps bold
+    CHECK(s.line(s.first_line()).cells[1].attr.underline);
+    CHECK(s.line(s.first_line()).cells[1].attr.bold);
+    s.feed("\x1b[4:0mD");
+    CHECK_FALSE(s.line(s.first_line()).cells[2].attr.underline);
+    s.feed("\x1b[58:2::255:0:0mE");  // underline colour: no attribute is reset
+    CHECK(s.line(s.first_line()).cells[3].attr.bold);
+    s.feed("\x1b[38;2;1;2;3mF\x1b[48:2::9:8:7mG");
+    CHECK(s.line(s.first_line()).cells[4].attr.fg == Color::rgb(1, 2, 3));
+    CHECK(s.line(s.first_line()).cells[5].attr.bg == Color::rgb(9, 8, 7));
+    s.feed("\r\n-\x1b[4b");  // REP: four more
+    CHECK(s.line(s.first_line() + 1).cells[4].ch == U'-');
+    CHECK(s.line(s.first_line() + 1).cells[5].ch != U'-');
+    const auto pasted = qc::term::encode_paste("a\x1b[201~b", true);
+    CHECK(pasted == "\x1b[200~a[201~b\x1b[201~");
+    s.feed("\r\n\xC0\x80\xED\xA0\x80");  // overlong and surrogate: two replacement characters at least
+    CHECK(s.line(s.first_line() + 2).cells[0].ch == U'\uFFFD');
+}

@@ -14,7 +14,8 @@ public:
     bool can_forward() const noexcept { return pos_ + 1 < items_.size(); }
     const std::filesystem::path& back();     // precondition: can_back()
     const std::filesystem::path& forward();  // precondition: can_forward()
-    const std::filesystem::path& go(std::size_t index) { pos_ = index; return items_[index]; }  // jump, keeps the list
+    // Jump, keeps the list. An index past the end (the list was trimmed while a menu was open) stays put.
+    const std::filesystem::path& go(std::size_t index) { if (index < items_.size()) { pos_ = index; } return items_[pos_]; }
     const std::filesystem::path& current() const { return items_[pos_]; }
     bool empty() const noexcept { return items_.empty(); }
     const std::vector<std::filesystem::path>& items() const noexcept { return items_; }

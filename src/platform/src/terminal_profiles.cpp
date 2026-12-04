@@ -262,6 +262,7 @@ std::string shell_identity(std::string_view command) {
 }
 
 std::vector<ShellProfile> parse_windows_terminal_profiles(std::string_view settingsJson) {
+    if (settingsJson.starts_with("\xEF\xBB\xBF")) { settingsJson.remove_prefix(3); }  // a UTF-8 byte order mark would fail the whole parse
     Reader r(settingsJson);
     const auto doc = r.document();
     if (!doc || doc->type != Json::Type::Object) { return {}; }
@@ -288,13 +289,19 @@ std::vector<ShellProfile> parse_windows_terminal_profiles(std::string_view setti
 std::vector<ShellProfile> merge_shell_profiles(std::vector<ShellProfile> fromTerminal,
                                                const std::vector<std::string>& wslDistributions, bool havePwsh) {
     std::vector<ShellProfile> out;
+    // Windows Terminal's own profiles are all kept (the "Developer PowerShell" and "Developer Command
+    // Prompt" entries run powershell.exe / cmd.exe with different arguments); only identical command
+    // lines collapse. The built-in shells below are added only if no profile already starts that program.
+    for (auto& p : fromTerminal) {
+        const auto key = lower(p.command);
+        if (!key.empty() && std::ranges::none_of(out, [&](const ShellProfile& q) { return lower(q.command) == key; })) { out.push_back(std::move(p)); }
+    }
     const auto add = [&](ShellProfile p) {
         const auto id = shell_identity(p.command);
         if (!id.empty() && std::ranges::none_of(out, [&](const ShellProfile& q) { return shell_identity(q.command) == id; })) {
             out.push_back(std::move(p));
         }
     };
-    for (auto& p : fromTerminal) { add(std::move(p)); }
     const auto plain = [](std::string name, std::string command) { return ShellProfile{std::move(name), std::move(command), false, {}}; };
     if (havePwsh) { add(plain("PowerShell", "pwsh.exe -NoLogo")); }
     add(plain("Windows PowerShell", "powershell.exe -NoLogo"));

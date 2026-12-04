@@ -224,7 +224,7 @@ void GridView::request_thumb(std::size_t row) {
     const int px = iconPx_;
     const auto wanted = wanted_;
     const auto post = ctx_.post;
-    const auto weak = wxWeakRef<wxWindow>(this);
+    const auto weak = alive_.token();
     ctx_.pool->submit([=, this] {
         {
             std::lock_guard lock(wanted->mu);
@@ -242,11 +242,12 @@ void GridView::request_thumb(std::size_t row) {
         const double s = std::min(1.0, static_cast<double>(px) / std::max(img.GetWidth(), img.GetHeight()));
         img.Rescale(std::max(1, static_cast<int>(img.GetWidth() * s)),
                     std::max(1, static_cast<int>(img.GetHeight() * s)), wxIMAGE_QUALITY_BILINEAR);
-        post([=, this] {
-            if (!weak) {
+        // The image crosses threads as plain bytes: a wxImage's reference count is not atomic.
+        post([=, this, raw = std::make_shared<RawImage>(RawImage::from(img))] {
+            if (weak.expired() || !raw->ok()) {
                 return;
             }
-            thumbs_.put(key, wxBitmap(img));
+            thumbs_.put(key, wxBitmap(raw->to_image()));
             Refresh(false);
         });
     });
@@ -332,16 +333,11 @@ void GridView::paint() {
             }
             const wxRect textRect(r.x + 2, r.y + px + 8, r.width - 4, r.height - px - 10);
             dc.SetClippingRegion(textRect);
-            wxString shown = name;
             wxCoord w, h;
-            dc.GetTextExtent(shown, &w, &h);
-            if (w > textRect.width) {  // ellipsize
-                while (shown.length() > 1 && (dc.GetTextExtent(shown + "..."), dc.GetTextExtent(shown + "...").x > textRect.width)) {
-                    shown.RemoveLast();
-                }
-                shown += "...";
-            }
-            dc.GetTextExtent(shown, &w, &h);
+            dc.GetTextExtent(name, &w, &h);
+            // Only names that do not fit are cut (by the platform's own ellipsizer: a few measurements, not one per character).
+            const wxString shown = w > textRect.width ? wxControl::Ellipsize(name, dc, wxELLIPSIZE_END, textRect.width) : name;
+            if (shown != name) { dc.GetTextExtent(shown, &w, &h); }
             dc.DrawText(shown, textRect.x + std::max(0, (textRect.width - w) / 2), textRect.y);
             dc.DestroyClippingRegion();
         }
@@ -408,14 +404,6 @@ void GridView::on_mouse(wxMouseEvent& e) {
             model_->select_only(r);
         }
         anchor_ = row;
-        // Dragging a selected cell starts an OS-compatible file drag.
-        if (e.LeftDown() && model_->selected_count() > 0) {
-            wxFileDataObject data;
-            for (const auto& p : model_->selected_paths()) {
-                data.AddFile(wx_from_utf8(qc::to_utf8(p)));
-            }
-            Bind(wxEVT_MOTION, [this, data = std::make_shared<wxFileDataObject>()](wxMouseEvent&) {}, wxID_ANY);
-        }
     }
     focus_row(r);
 }
@@ -439,16 +427,28 @@ void GridView::on_key(wxKeyEvent& e) {
     case WXK_PAGEDOWN: next += g.cols * std::max(1, GetClientSize().y / g.cellH); break;
     case WXK_RETURN: case WXK_NUMPAD_ENTER: activate_focused(); return;
     case WXK_BACK: model_->up(); return;
+    case WXK_INSERT:  // marks the item and moves on, like in the list
+        if (focus_ >= 0) {
+            model_->toggle(static_cast<std::size_t>(focus_));
+            if (focus_ + 1 < n) { focus_row(static_cast<std::size_t>(focus_ + 1)); }
+        }
+        return;
     default: {
         const int uni = e.GetUnicodeKey();
-        if (uni >= 32 && uni != WXK_DELETE && !e.HasAnyModifiers()) {
+        const bool prefixActive = !typeAhead_.empty() && wxGetLocalTimeMillis() - typeAheadAt_ <= 1000;
+        if (uni == ' ' && !prefixActive && focus_ >= 0) {
+            model_->toggle(static_cast<std::size_t>(focus_));
+            return;
+        }
+        if (uni >= 32 && uni != WXK_DELETE && !e.MetaDown()) {  // Shift is fine: capitals and symbols
             const auto now = wxGetLocalTimeMillis();
             if (now - typeAheadAt_ > 1000) {
                 typeAhead_.clear();
             }
             typeAheadAt_ = now;
             typeAhead_ += utf8_from_wx(wxString(static_cast<wxChar>(uni)));
-            if (const auto hit = model_->find_prefix(typeAhead_, static_cast<std::size_t>(std::max(0L, focus_)))) {
+            const auto from = static_cast<std::size_t>(std::max(0L, focus_));
+            if (const auto hit = model_->find_prefix(typeAhead_, typeAhead_.size() > 1 ? from : from + 1)) {  // as in the list
                 model_->select_only(*hit);
                 focus_row(*hit);
             }

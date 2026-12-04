@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <condition_variable>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -63,6 +64,7 @@ public:
     ConPty(HPCON_ pc, HANDLE input, HANDLE output, HANDLE process, OnOutput out, OnExit exit)
         : pc_(pc), input_(input), output_(output), process_(process), onOutput_(std::move(out)), onExit_(std::move(exit)) {
         reader_ = std::thread([this] { read_loop(); });
+        writer_ = std::thread([this] { write_loop(); });  // WriteFile can block when the shell is not reading: never on the UI thread
         // ConPTY keeps the output pipe open after the shell ends: close the pseudo console when it
         // does, which ends the pipe and so the reader.
         waiter_ = std::thread([this] {
@@ -74,22 +76,28 @@ public:
 
     ~ConPty() override {
         quiet_ = true;  // no exit report while shutting down
+        {
+            std::lock_guard lock(outMu_);
+            stopWriter_ = true;
+        }
+        outCv_.notify_all();
         if (running_) {
             ::TerminateProcess(process_, 0);  // the shell we started (WSL, PowerShell, ...)
         }
-        waiter_.join();  // closes the pseudo console
+        waiter_.join();  // closes the pseudo console: a WriteFile stuck on the input pipe fails now
         reader_.join();
+        writer_.join();
         ::CloseHandle(input_);
         ::CloseHandle(output_);
         ::CloseHandle(process_);
     }
 
     void write(std::string_view bytes) override {
-        while (!bytes.empty()) {
-            DWORD done = 0;
-            if (!::WriteFile(input_, bytes.data(), static_cast<DWORD>(bytes.size()), &done, nullptr) || done == 0) { return; }
-            bytes.remove_prefix(done);
+        {
+            std::lock_guard lock(outMu_);
+            out_.append(bytes);
         }
+        outCv_.notify_one();
     }
 
     void resize(int cols, int rows) override {
@@ -109,6 +117,24 @@ private:
         if (pc) { api().close(pc); }  // the reader keeps draining meanwhile, so this cannot block for long
     }
 
+    void write_loop() {
+        for (;;) {
+            std::string chunk;
+            {
+                std::unique_lock lock(outMu_);
+                outCv_.wait(lock, [this] { return !out_.empty() || stopWriter_; });
+                if (stopWriter_) { return; }
+                chunk.swap(out_);
+            }
+            std::string_view bytes = chunk;
+            while (!bytes.empty()) {
+                DWORD done = 0;
+                if (!::WriteFile(input_, bytes.data(), static_cast<DWORD>(bytes.size()), &done, nullptr) || done == 0) { return; }
+                bytes.remove_prefix(done);
+            }
+        }
+    }
+
     void read_loop() {
         std::vector<char> buf(16384);
         for (;;) {
@@ -125,7 +151,11 @@ private:
     OnOutput onOutput_;
     OnExit onExit_;
     std::atomic<bool> running_{true}, quiet_{false};
-    std::thread reader_, waiter_;
+    std::mutex outMu_;
+    std::condition_variable outCv_;
+    std::string out_;  // input for the shell not yet written
+    bool stopWriter_ = false;
+    std::thread reader_, waiter_, writer_;
 };
 
 }  // namespace

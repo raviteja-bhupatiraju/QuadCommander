@@ -105,11 +105,12 @@ AddressBar::AddressBar(wxWindow* parent, ViewContext& ctx) : wxPanel(parent), ct
 }
 
 void AddressBar::set_path(const fs::path& p) {
+    const bool same = p == path_ && !pool_.empty();
     path_ = p;
     if (edit_->IsShown()) {
         edit_->SetValue(wx_from_utf8(qc::to_utf8(p)));
     }
-    rebuild_crumbs();
+    if (!same) { rebuild_crumbs(); }  // called on every tab switch and refresh, usually with the same folder
 }
 
 // The crumbs are a small pool of native buttons that is relabelled, not destroyed and recreated:
@@ -181,7 +182,7 @@ void AddressBar::show_siblings(const fs::path& folder, wxWindow* anchor) {
     auto fsys = ctx_.fs;
     auto interner = std::make_shared<StringInterner>();
     auto post = ctx_.post;
-    auto self = wxWeakRef<wxWindow>(anchor);
+    const auto self = alive_.token();
     ctx_.pool->submit([=, this] {
         auto listing = std::make_shared<DirListing>(interner);
         fsys->list(folder, *interner, [&](EntryBatch&& b) { listing->append(std::move(b)); }, {}, 4096);
@@ -192,7 +193,7 @@ void AddressBar::show_siblings(const fs::path& folder, wxWindow* anchor) {
         }
         std::ranges::sort(*names);
         post([=, this] {
-            if (!self) {
+            if (self.expired()) {
                 return;
             }
             wxMenu menu;
@@ -259,6 +260,7 @@ void AddressBar::end_edit(bool commit) {
     if (commit && !text.empty() && onNavigate) {
         onNavigate(qc::from_utf8(expand(text)));
     }
+    if (onEditDone) { onEditDone(); }
 }
 
 }  // namespace qc::ui

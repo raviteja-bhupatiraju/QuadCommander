@@ -1,5 +1,7 @@
 // Properties, batch rename, search results, export and preview.
 #pragma once
+#include <atomic>
+#include "alive.hpp"
 #include <wx/dialog.h>
 #include <wx/listctrl.h>
 #include <wx/panel.h>
@@ -95,6 +97,7 @@ public:
     int OnGetItemImage(long item) const override;
 
 private:
+    Alive alive_;
     struct State {
         std::mutex mu;
         std::vector<SearchHit> hits;
@@ -116,11 +119,12 @@ public:
     void show(const std::filesystem::path& file);  // text (size-capped) or image; async
 
 private:
+    Alive alive_;
     ViewContext& ctx_;
     wxTextCtrl* text_;
     wxStaticBitmap* image_;
     wxStaticText* info_;
-    std::uint64_t token_ = 0;
+    std::atomic<std::uint64_t> token_{0};
 };
 
 }  // namespace qc::ui

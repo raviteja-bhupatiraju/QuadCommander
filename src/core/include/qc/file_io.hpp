@@ -15,4 +15,9 @@ std::expected<std::string, std::error_code> read_text_file(const std::filesystem
 // removed on failure.
 std::error_code write_file_atomic(const std::filesystem::path& path, std::string_view text);
 
+// A file that could not be parsed is about to be replaced by defaults the next time settings are
+// saved: move it aside (to "<name>.bad-<time>") so the user's data is not lost. Returns the new
+// path, or empty if there was nothing to keep (missing or empty file) or the move failed.
+std::filesystem::path quarantine_file(const std::filesystem::path& path);
+
 }  // namespace qc

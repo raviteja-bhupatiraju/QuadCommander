@@ -1,3 +1,4 @@
+#include "defer.hpp"
 #include "perf.hpp"
 #include "pane_panel.hpp"
 #include "wx_all.hpp"
@@ -66,6 +67,8 @@ struct PanePanel::TabPage : public wxPanel {
     FilterMode filterMode = FilterMode::Substring;
     wxBoxSizer* sizer = nullptr;
     wxString notice;
+    wxString shownTitle;       // what the tab strip shows now: unchanged titles are not set again
+    const char* shownIcon = nullptr;
     std::vector<ColumnSpec> savedColumns = default_columns();
     wxWindow* content() const { return details ? static_cast<wxWindow*>(details) : static_cast<wxWindow*>(grid); }
     ~TabPage() override {
@@ -96,6 +99,7 @@ void TabObserver::on_selection_changed() {
 }
 void TabObserver::on_error(const fs::path&, std::error_code, const std::string& notice) {
     page_.notice = wx_from_utf8(notice);
+    pane_.noticeTimer_.StartOnce(8000);  // a message is shown for a few seconds, not for the rest of the session
     if (is_current()) {
         pane_.update_status();
     }
@@ -135,7 +139,7 @@ public:
             ++at;
         }
         // Which items are folders is asked off the UI thread (a network path can take long).
-        const wxWeakRef<wxWindow> weak(&pane_);
+        const auto weak = pane_.alive_token();
         auto* pane = &pane_;
         pane_.context().pool->submit([paths = std::move(paths), at, weak, pane] {
             std::vector<fs::path> dirs;
@@ -146,7 +150,7 @@ public:
                 }
             }
             wxTheApp->CallAfter([dirs = std::move(dirs), at, weak, pane] {
-                if (!weak) {
+                if (weak.expired()) {
                     return;
                 }
                 int pos = at;
@@ -337,7 +341,7 @@ PanePanel::PanePanel(wxWindow* parent, ViewContext& ctx, PaneHost& host, int ind
     back_ = button("back", _("Back (Alt+Left); right-click for history"));
     fwd_ = button("forward", _("Forward (Alt+Right)"));
     up_ = button("up", _("Up (Backspace)"));
-    refresh_ = button("refresh", _("Refresh (F5)"));
+    refresh_ = button("refresh", _("Refresh (Ctrl+R)"));
     volumes_ = button("chevron-down", _("Drives and volumes"));  // drawn: a font may lack the triangle glyph
     address_ = new AddressBar(this, ctx);
     // The folder tabs sit in a splitter whose other half, shown only when needed, holds this pane's
@@ -397,6 +401,7 @@ PanePanel::PanePanel(wxWindow* parent, ViewContext& ctx, PaneHost& host, int ind
     volumes_->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { show_volume_menu(); });
     address_->onNavigate = [this](const fs::path& p) { navigate(p); };
     address_->onGotFocus = [this] { host_.pane_activated(this); };
+    address_->onEditDone = [this] { CallAfter([this] { focus_content(); }); };
     filter_->Bind(wxEVT_TEXT, [this](wxCommandEvent&) { apply_filter_from_controls(); });
     filter_->Bind(wxEVT_SET_FOCUS, [this](wxFocusEvent& e) { host_.pane_activated(this); e.Skip(); });
     filter_->Bind(wxEVT_KEY_DOWN, [this](wxKeyEvent& e) {
@@ -443,6 +448,13 @@ PanePanel::PanePanel(wxWindow* parent, ViewContext& ctx, PaneHost& host, int ind
         attach_tab_strips();  // dragging a tab to the edge creates a new strip
         host_.pane_changed();
     });
+    noticeTimer_.SetOwner(this);
+    Bind(wxEVT_TIMER, [this](wxTimerEvent&) {
+        for (int i = 0; i < tab_count(); ++i) {
+            if (auto* p = page_at(i)) { p->notice.clear(); }
+        }
+        update_status();
+    }, noticeTimer_.GetId());
     Bind(wxEVT_LEFT_DOWN, [this](wxMouseEvent& e) { host_.pane_activated(this); e.Skip(); });
     Bind(wxEVT_SIZE, [this](wxSizeEvent& e) {
         e.Skip();
@@ -555,10 +567,17 @@ void PanePanel::update_title(TabPage* page) {
     if (name.empty()) {
         name = qc::to_utf8(p);
     }
-    tabs_->SetPageText(static_cast<std::size_t>(idx), wx_from_utf8(name));
+    const wxString title = wx_from_utf8(name);
     // Locked tabs show a lock; tabs with terminals running a terminal; the others a folder.
     const char* icon = page->locked ? "lock" : terminals_.contains(page) || pending_.contains(page) ? "terminal" : "folder";
-    tabs_->SetPageBitmap(static_cast<std::size_t>(idx), icon_bundle(icon, icon_ink()));
+    if (title != page->shownTitle) {  // every set repaints the strip, and the bitmap is a freshly rasterized SVG
+        tabs_->SetPageText(static_cast<std::size_t>(idx), title);
+        page->shownTitle = title;
+    }
+    if (icon != page->shownIcon) {
+        tabs_->SetPageBitmap(static_cast<std::size_t>(idx), icon_bundle(icon, icon_ink()));
+        page->shownIcon = icon;
+    }
 }
 
 int PanePanel::open_tab(const fs::path& p, bool select, int at) {
@@ -643,8 +662,7 @@ void PanePanel::drop_terminals(const void* tabId) {
     if (it == terminals_.end()) { return; }
     auto* dock = it->second;
     terminals_.erase(it);
-    dock->Hide();
-    dock->Destroy();  // ends every shell of that folder tab
+    destroy_later(dock);  // ends every shell of that folder tab; later, because this may run inside the dock's own callback
     if (tabId == current_page() && terminalShown_) { show_terminals(false); }
     // Back to the folder icon (if the tab is staying: a closing tab is no longer among the pages).
     const int idx = tabs_->GetPageIndex(static_cast<wxWindow*>(const_cast<void*>(tabId)));
@@ -934,8 +952,24 @@ PaneState PanePanel::state() const {
 
 // ---- accessors ----------------------------------------------------------------------------
 
-PaneModel& PanePanel::model() { return *current_page()->model; }
-std::shared_ptr<PaneModel> PanePanel::model_ptr() { return current_page()->model; }
+// The folder tab being shown. On a search-results tab (or in a pane without tabs) there is none:
+// callers still get a model - the nearest folder tab's, else an empty one - so nothing dereferences null.
+// Commands that act on the selection check current_search_page() first (see MainFrame::register_commands).
+std::shared_ptr<PaneModel> PanePanel::model_ptr() {
+    if (auto* p = current_page()) { return p->model; }
+    for (int i = 0; i < tab_count(); ++i) {
+        if (auto* p = page_at(i)) { return p->model; }
+    }
+    if (!fallback_) { fallback_ = PaneModel::create({ctx_.fs, ctx_.pool, ctx_.post, ctx_.caseSensitive}); }
+    return fallback_;
+}
+PaneModel& PanePanel::model() { return *model_ptr(); }
+
+void PanePanel::set_show_hidden_everywhere(bool hidden, bool system) {
+    for (int i = 0; i < tab_count(); ++i) {
+        if (auto* p = page_at(i)) { p->model->set_show_hidden(hidden, system); }
+    }
+}
 int PanePanel::tab_count() const { return static_cast<int>(tabs_->GetPageCount()); }
 int PanePanel::active_tab() const { return tabs_->GetSelection(); }
 const void* PanePanel::active_tab_id() const {
@@ -964,7 +998,7 @@ void PanePanel::set_view_mode(ViewMode m) {
     if (m == ViewMode::Details) {
         if (page->grid) {
             page->sizer->Detach(page->grid);
-            page->grid->Destroy();
+            destroy_later(page->grid);
             page->grid = nullptr;
         }
         if (!page->details) {
@@ -976,7 +1010,7 @@ void PanePanel::set_view_mode(ViewMode m) {
         if (page->details) {
             const auto cols = page->details->columns();
             page->sizer->Detach(page->details);
-            page->details->Destroy();
+            destroy_later(page->details);
             page->details = nullptr;
             page->savedColumns = cols;
         }
@@ -1134,7 +1168,7 @@ void PanePanel::on_page_changed(wxAuiNotebookEvent& e) {
     }
     { perf::Scope sc("page_changed.sync_chrome"); sync_chrome(); }
     if (auto* p = current_page()) {
-        { perf::Scope sc("page_changed.host_navigated"); host_.pane_navigated(this); }
+        { perf::Scope sc("page_changed.host_navigated"); host_.pane_navigated(this, true); }
         p->content()->SetFocus();
     }
     { perf::Scope sc("page_changed.host_changed"); host_.pane_changed(); }
@@ -1167,9 +1201,9 @@ void PanePanel::sync_chrome() {
         spacePath_ = m.path();
         space_.reset();
         const auto where = m.path();
-        const auto weak = wxWeakRef<wxWindow>(this);
+        const auto weak = alive_.token();
         host_.query_free_space(where, [this, weak, where](std::optional<SpaceInfo> s) {
-            if (weak && spacePath_ == where) {
+            if (!weak.expired() && spacePath_ == where) {
                 space_ = s;
                 update_status();
             }
@@ -1187,11 +1221,11 @@ void PanePanel::update_status() {
     auto& m = *page->model;
     wxString s;
     if (m.loading()) {
-        s = wxString::Format(_("Loading... %zu items"), m.row_count());
+        s = wxString::Format(wxGetTranslation("Loading... %zu item", "Loading... %zu items", static_cast<unsigned>(m.row_count())), m.row_count());
     } else if (m.filter().active()) {
         s = wxString::Format(_("%zu of %zu items"), m.row_count(), m.total_items());
     } else {
-        s = wxString::Format(_("%zu items"), m.row_count());
+        s = wxString::Format(wxGetTranslation("%zu item", "%zu items", static_cast<unsigned>(m.row_count())), m.row_count());
     }
     if (!m.loading() && m.row_count() > 0) { s += " (" + human_size(m.shown_bytes()) + ")"; }
     if (m.selected_count() > 0) {
@@ -1206,7 +1240,7 @@ void PanePanel::update_status() {
         s += _("  |  Measuring folders...");
     }
     if (!page->notice.empty()) {
-        s += "  |  " + page->notice;
+        s = page->notice + "  |  " + s;  // first: the label is cut at the end when the pane is narrow
     }
     status_->SetLabel(s);
     // The volume's free space is a property of the drive, not of this folder: a tooltip, not the line.

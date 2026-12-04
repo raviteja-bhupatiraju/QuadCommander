@@ -22,6 +22,7 @@ struct ColumnSpec {
     ColumnId id = ColumnId::Name;
     int width = 120;  // device-independent pixels
     bool visible = true;
+    bool operator==(const ColumnSpec&) const = default;
 };
 
 std::vector<ColumnSpec> default_columns();

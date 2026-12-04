@@ -26,7 +26,12 @@ const Command* CommandRegistry::find(const std::string& id) const {
 
 bool CommandRegistry::is_enabled(const std::string& id) const {
     const auto* c = find(id);
-    return c && c->run && (!c->enabled || c->enabled());
+    if (!c || !c->run) { return false; }
+    try {
+        return !c->enabled || c->enabled();  // runs on every UI-update event: it must never throw out of the event loop
+    } catch (...) {
+        return false;
+    }
 }
 
 bool CommandRegistry::run(const std::string& id) const {

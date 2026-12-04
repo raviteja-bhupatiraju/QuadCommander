@@ -135,13 +135,22 @@ private:
     View view_;
     ViewOptions options_;
     Filter filter_;
-    std::unordered_set<std::string> selected_;
+    // Looked up by string_view (a row's name is one): no string is built per row per check.
+    struct NameHash {
+        using is_transparent = void;
+        std::size_t operator()(std::string_view s) const noexcept { return std::hash<std::string_view>{}(s); }
+    };
+    using NameSet = std::unordered_set<std::string, NameHash, std::equal_to<>>;
+    NameSet selected_;
+    mutable std::uint64_t shownBytesGen_ = ~std::uint64_t{0};  // the view generation shown_bytes() was computed for
+    mutable std::int64_t shownBytesCache_ = 0;
     std::string focus_;
     std::uint64_t gen_ = 0;      // listing generation
     std::uint64_t viewGen_ = 0;  // view-build generation
     CancelSource loadCancel_, viewCancel_;
     Mode mode_ = Mode::Navigate;
     bool loading_ = false;
+    bool autoFallback_ = false;  // already went back once after a failed navigation: do not bounce between two bad folders
     bool recordHistory_ = true;
     std::unordered_map<std::string, std::int64_t> dirSizes_;  // measured folder sizes by name
     CancelSource sizeCancel_;

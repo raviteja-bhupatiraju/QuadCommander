@@ -4,6 +4,7 @@
 #include <cerrno>
 #include <chrono>
 #include <fstream>
+#include <memory>
 #include <functional>
 #include <vector>
 
@@ -120,7 +121,10 @@ std::error_code RealFs::copy_file_data(const fs::path& src, const fs::path& dst,
     if (!out) {
         return stream_error();
     }
-    std::vector<char> buf(kCopyChunkBytes);
+    // One buffer per thread, allocated once and not zero-filled: a fresh zeroed 1 MiB per file made
+    // copying many small files spend most of its time in the allocator.
+    thread_local const std::unique_ptr<char[]> bufStorage(new char[kCopyChunkBytes]);
+    struct { char* p; std::size_t n; char* data() const { return p; } std::size_t size() const { return n; } } buf{bufStorage.get(), kCopyChunkBytes};
     while (in) {
         if (cancel.cancelled()) {
             return errc_of(std::errc::operation_canceled);
@@ -184,8 +188,13 @@ std::expected<std::uint64_t, std::error_code> RealFs::volume_id(const fs::path& 
     }
     return static_cast<std::uint64_t>(sb.st_dev);
 #else
-    // Without device numbers, the drive/UNC root is the best portable volume identity.
-    return std::hash<std::string>{}(to_utf8(existing.root_name()));
+    // Without device numbers, the drive/UNC root is the best portable volume identity. It is compared
+    // case-insensitively and without the \\?\ prefix, or "c:\x" and "C:\y" would look like two volumes
+    // (and a same-drive move would run as copy + delete).
+    auto root = to_utf8(existing.root_name());
+    if (root.starts_with("\\\\?\\")) { root.erase(0, 4); }
+    std::ranges::transform(root, root.begin(), [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+    return std::hash<std::string>{}(root);
 #endif
 }
 

@@ -145,9 +145,10 @@ wxWindow* SettingsDialog::general_page(wxWindow* parent) {
     auto* grid = new wxFlexGridSizer(2, 8, 10);
     grid->AddGrowableCol(1);
     layout_ = make_choice(p, {"Single", "2 side by side", "2 stacked", "3: big left", "3: big right", "3: big top", "3: big bottom", "4: grid"});
-    startup_ = make_choice(p, {"Restore last session", "Start with the default layout", "Reopen last layout file"});
+    startup_ = make_choice(p, {"Restore last session", "Start with the default layout"});
     add_row(grid, p, _("Default layout:"), layout_);
     add_row(grid, p, _("On startup:"), startup_);
+    startup_->SetToolTip(_("A saved workspace marked \"opens at startup\" (Workspaces > Manage) takes precedence over this choice."));
     hidden_ = new wxCheckBox(p, wxID_ANY, _("Show hidden files"));
     remember_ = new wxCheckBox(p, wxID_ANY, _("Remember view settings per folder"));
     auto* s = new wxBoxSizer(wxVERTICAL);
@@ -155,8 +156,8 @@ wxWindow* SettingsDialog::general_page(wxWindow* parent) {
     s->Add(hidden_, 0, wxLEFT | wxBOTTOM, 12);
     s->Add(remember_, 0, wxLEFT | wxBOTTOM, 12);
     s->Add(new wxStaticText(p, wxID_ANY, _("Ask for confirmation before:")), 0, wxLEFT | wxTOP, 12);
-    const wxString labels[] = {_("moving to the trash"), _("deleting permanently"), _("overwriting files"), _("closing a locked tab"), _("quitting with running operations")};
-    for (int i = 0; i < 5; ++i) {
+    const wxString labels[] = {_("moving to the trash"), _("deleting permanently"), _("quitting with running operations")};
+    for (int i = 0; i < 3; ++i) {
         confirm_[i] = new wxCheckBox(p, wxID_ANY, labels[i]);
         s->Add(confirm_[i], 0, wxLEFT | wxTOP, 12);
     }
@@ -514,12 +515,11 @@ void SettingsDialog::load_into_controls() {
     for (std::size_t i = 0; i < std::size(kLayouts); ++i) {
         if (kLayouts[i] == work_.defaultLayout) { layout_->SetSelection(static_cast<int>(i)); }
     }
-    startup_->SetSelection(static_cast<int>(work_.startup));
+    startup_->SetSelection(std::min(static_cast<int>(work_.startup), 1));  // an old "reopen layout file" choice means the default layout
     hidden_->SetValue(work_.general.showHidden);
     remember_->SetValue(work_.general.rememberFolderViews);
-    const bool vals[] = {work_.confirm.deleteToTrash, work_.confirm.deletePermanent, work_.confirm.overwrite, work_.confirm.closeLockedTab,
-                         work_.confirm.exitWithRunningOperations};
-    for (int i = 0; i < 5; ++i) { confirm_[i]->SetValue(vals[i]); }
+    const bool vals[] = {work_.confirm.deleteToTrash, work_.confirm.deletePermanent, work_.confirm.exitWithRunningOperations};
+    for (int i = 0; i < 3; ++i) { confirm_[i]->SetValue(vals[i]); }
     theme_->SetSelection(static_cast<int>(work_.theme));
     font_->SetValue(work_.fontSize);
     titleTabs_->SetValue(work_.titleBarTabs);
@@ -550,9 +550,7 @@ void SettingsDialog::store_from_controls() {
     work_.general.rememberFolderViews = remember_->GetValue();
     work_.confirm.deleteToTrash = confirm_[0]->GetValue();
     work_.confirm.deletePermanent = confirm_[1]->GetValue();
-    work_.confirm.overwrite = confirm_[2]->GetValue();
-    work_.confirm.closeLockedTab = confirm_[3]->GetValue();
-    work_.confirm.exitWithRunningOperations = confirm_[4]->GetValue();
+    work_.confirm.exitWithRunningOperations = confirm_[2]->GetValue();
     work_.theme = static_cast<Theme>(std::max(0, theme_->GetSelection()));
     work_.fontSize = font_->GetValue();
     work_.titleBarTabs = titleTabs_->GetValue();

@@ -14,6 +14,8 @@ class QcApp : public wxApp {
 public:
     bool OnInit() override;
     int OnExit() override;
+    bool OnExceptionInMainLoop() override;  // log and keep running instead of terminating
+    void OnUnhandledException() override;
     int OnRun() override;
 #ifdef __WXOSX__
     void MacOpenFiles(const wxArrayString& names) override;

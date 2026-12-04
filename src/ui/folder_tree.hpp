@@ -1,6 +1,7 @@
 // Lazy folder tree: children are listed on a worker only when a node is expanded; the disk is
 // never pre-scanned. One instance can be shared (follows the active pane) or one per pane.
 #pragma once
+#include "alive.hpp"
 #include <wx/treectrl.h>
 
 #include <filesystem>
@@ -28,6 +29,7 @@ public:
     std::function<void()> onGotFocus;
 
 private:
+    Alive alive_;
     struct Node;
     Node* node(const wxTreeItemId& id) const;
     wxTreeItemId add_node(const wxTreeItemId& parent, const wxString& label,

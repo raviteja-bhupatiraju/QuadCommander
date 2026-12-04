@@ -202,6 +202,7 @@ ColumnId FileListView::column_id(long col) const {
 }
 
 void FileListView::set_columns(std::vector<ColumnSpec> cols) {
+    if (cols == columns_) { return; }  // called on every navigation and tab switch: rebuilding the header flickers
     columns_ = std::move(cols);
     rebuild_columns();
 }
@@ -324,6 +325,7 @@ void FileListView::on_rows_reset() {
     const std::string top = topName_;  // first visible row before the reset (kept by on_idle)
     update_sort_indicator();  // the sort can change without a header click (new folder, default order)
     cache_.clear();
+    Freeze();  // one repaint for the whole reset
     SetItemCount(static_cast<long>(model_->row_count()));
     sync_ctrl_from_model(true);
     if (model_->row_count() > 0) {
@@ -337,12 +339,15 @@ void FileListView::on_rows_reset() {
         // Scroll position survives re-sorts: ensure the bottom first, then the old top row,
         // which leaves that row at the top of the viewport.
         if (const auto topRow = top.empty() ? std::nullopt : model_->row_of(top)) {
-            EnsureVisible(static_cast<long>(model_->row_count()) - 1);
-            EnsureVisible(static_cast<long>(*topRow));
+            if (GetTopItem() != static_cast<long>(*topRow)) {  // already there on a plain refresh: no jump
+                EnsureVisible(static_cast<long>(model_->row_count()) - 1);
+                EnsureVisible(static_cast<long>(*topRow));
+            }
         } else if (focusRow) {
             EnsureVisible(static_cast<long>(*focusRow));
         }
     }
+    Thaw();
     refresh_visible();
 }
 
@@ -524,7 +529,15 @@ void FileListView::on_key(wxKeyEvent& e) {
         return;
     }
     const int uni = e.GetUnicodeKey();
-    if (uni != WXK_NONE && uni >= 32 && uni != WXK_DELETE && !e.HasAnyModifiers()) {
+    const bool prefixActive = !typeAhead_.empty() && wxGetLocalTimeMillis() - typeAheadAt_ <= 1000;
+    if ((code == WXK_INSERT || (uni == ' ' && !prefixActive)) && focused_row()) {
+        // Insert marks the row and moves down (like Total Commander); Space marks it where it is.
+        const auto row = *focused_row();
+        model_->toggle(row);
+        if (code == WXK_INSERT && row + 1 < model_->row_count()) { focus_row(row + 1); }
+        return;
+    }
+    if (uni != WXK_NONE && uni >= 32 && uni != WXK_DELETE && !e.MetaDown()) {  // Shift is fine: capitals and symbols
         // Type-ahead find: a pause of more than a second starts a new prefix.
         const auto now = wxGetLocalTimeMillis();
         if (now - typeAheadAt_ > 1000) {
@@ -600,7 +613,9 @@ void FileListView::on_begin_drag(wxListEvent&) {
 
 void FileListView::on_idle(wxIdleEvent& e) {
     perf::Scope perfScope("list.idle");
-    if (const auto t = GetTopItem(); t >= 0 && static_cast<std::size_t>(t) < model_->row_count()) {
+    if (!IsShownOnScreen()) { e.Skip(); return; }  // hidden tabs and workspaces have nothing to do
+    if (const auto t = GetTopItem(); t >= 0 && t != topIndex_ && static_cast<std::size_t>(t) < model_->row_count()) {
+        topIndex_ = t;  // the name is copied only when the list has scrolled
         topName_ = std::string(model_->name(static_cast<std::size_t>(t)));
     }
     if (ctx_.icons->has_pending()) {

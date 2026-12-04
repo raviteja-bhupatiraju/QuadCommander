@@ -1,5 +1,6 @@
 // A single bounded worker pool. Tasks must not throw; anything that escapes is logged and dropped.
 #pragma once
+#include <chrono>
 #include <condition_variable>
 #include <deque>
 #include <functional>
@@ -21,6 +22,8 @@ public:
     void submit(Task task);
     // Blocks until the queue is empty and no task is running (tests, shutdown).
     void wait_idle();
+    // Like wait_idle, but gives up after `limit` (a task stuck on a dead network share must not block exit).
+    bool wait_idle_for(std::chrono::milliseconds limit);
     unsigned size() const noexcept { return static_cast<unsigned>(workers_.size()); }
 
     static unsigned default_threads();

@@ -347,19 +347,20 @@ SearchResultsView::SearchResultsView(wxWindow* parent, ViewContext& ctx, SearchS
             onReveal(hits_[static_cast<std::size_t>(sel)].path);
         }
     });
-    const auto weak = wxWeakRef<wxWindow>(this);
+    const auto weak = alive_.token();
     const auto post = ctx_.post;
-    ctx_.pool->submit([=, this, fsys = ctx_.fs, token = cancel_.token()] {
-        auto summary = std::make_shared<SearchSummary>(run_search(*fsys, spec_, token, [&](std::vector<SearchHit>&& batch) {
+    // The worker gets its own copy of the spec: this view (and its member) may be closed while it runs.
+    ctx_.pool->submit([=, this, fsys = ctx_.fs, token = cancel_.token(), spec = spec_] {
+        auto summary = std::make_shared<SearchSummary>(run_search(*fsys, spec, token, [&](std::vector<SearchHit>&& batch) {
             post([=, this, batch = std::move(batch)]() mutable {
-                if (!weak) { return; }
+                if (weak.expired()) { return; }
                 for (auto& h : batch) { hits_.push_back(std::move(h)); }
                 SetItemCount(static_cast<long>(hits_.size()));
                 if (onStatus) { onStatus(wxString::Format(_("Searching... %zu found"), hits_.size())); }
             });
         }));
         post([=, this] {
-            if (!weak) { return; }
+            if (weak.expired()) { return; }
             summary_ = wxString::Format(_("%zu found%s%s"), summary->hits,
                                         summary->truncated ? _(" (truncated)") : wxString(), summary->cancelled ? _(" (cancelled)") : wxString());
             if (onStatus) { onStatus(summary_); }
@@ -539,27 +540,33 @@ PreviewPanel::PreviewPanel(wxWindow* parent, ViewContext& ctx) : wxPanel(parent)
 }
 
 void PreviewPanel::show(const fs::path& file) {
-    const auto token = ++token_;
-    const auto weak = wxWeakRef<wxWindow>(this);
+    const std::uint64_t token = ++token_;
+    const auto weak = alive_.token();
     const auto post = ctx_.post;
     info_->SetLabel(wx_from_utf8(qc::to_utf8(file.filename())));
     ctx_.pool->submit([=, this] {
-        constexpr std::size_t kCap = 64 * 1024;  // text preview is size-capped
-        std::string bytes(kCap, '\0');
-        std::ifstream in(file, std::ios::binary);
-        in.read(bytes.data(), static_cast<std::streamsize>(kCap));
-        bytes.resize(static_cast<std::size_t>(in.gcount()));
+        if (token != token_) { return; }  // the selection moved on while this waited in the queue
         const auto ext = std::string(extension_of(qc::to_utf8(file.filename())));
         const bool image = ext == "png" || ext == "jpg" || ext == "jpeg" || ext == "gif" || ext == "bmp";
-        wxImage img;
+        std::string bytes;
+        if (!image) {
+            constexpr std::size_t kCap = 64 * 1024;  // text preview is size-capped
+            bytes.assign(kCap, '\0');
+            std::ifstream in(file, std::ios::binary);
+            in.read(bytes.data(), static_cast<std::streamsize>(kCap));
+            bytes.resize(static_cast<std::size_t>(in.gcount()));
+        }
+        RawImage raw;
         if (image) {
             wxLogNull quiet;
-            img.LoadFile(wx_from_utf8(qc::to_utf8(file)));
+            wxImage loaded;
+            if (loaded.LoadFile(wx_from_utf8(qc::to_utf8(file)))) { raw = RawImage::from(loaded); }  // as plain bytes: wxImage is not thread-safe
         }
         const auto decoded = image ? DecodedText{} : decode_text(bytes);
-        post([=, this] {
-            if (!weak || token != token_) { return; }
-            if (img.IsOk()) {
+        post([=, this, raw = std::make_shared<RawImage>(std::move(raw))] {
+            if (weak.expired() || token != token_) { return; }
+            if (raw->ok()) {
+                const wxImage img = raw->to_image();
                 const auto sz = GetClientSize();
                 wxImage scaled = img;
                 const double s = std::min({1.0, sz.x / static_cast<double>(img.GetWidth()), sz.y / static_cast<double>(img.GetHeight())});

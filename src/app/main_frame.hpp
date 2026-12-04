@@ -101,7 +101,7 @@ public:
 
     // ---- ui::PaneHost
     void pane_activated(ui::PanePanel* pane) override;
-    void pane_navigated(ui::PanePanel* pane) override;
+    void pane_navigated(ui::PanePanel* pane, bool tabSwitch = false) override;
     void pane_changed() override;
     void selection_changed(ui::PanePanel* pane) override;
     void show_context_menu(ui::PanePanel* pane, wxPoint screenPos, bool onItem) override;
@@ -296,7 +296,7 @@ private:
     std::set<std::filesystem::path> watched_;
     std::set<std::filesystem::path> dirty_;
     bool watchOk_ = true;
-    wxTimer dirtyTimer_, autosaveTimer_, volumeTimer_;
+    wxTimer dirtyTimer_, autosaveTimer_, volumeTimer_, typesTimer_;  // typesTimer_: repaint once after file-type names arrive
 
     std::mutex volMu_;
     std::vector<Volume> volumesCache_;

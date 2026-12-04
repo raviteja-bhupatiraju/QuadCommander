@@ -165,7 +165,7 @@ void AppContext::save_session(const Session& s) const {
 
 MainFrame::MainFrame(AppContext& app, Session session)
     : wxFrame(nullptr, wxID_ANY, "Quad Commander", wxDefaultPosition, wxDefaultSize),
-      app_(app), icons_(this), savedWorkspaces_(app.workspaces_dir()), workspaceTimer_(this), dirtyTimer_(this), autosaveTimer_(this), volumeTimer_(this) {
+      app_(app), icons_(this), savedWorkspaces_(app.workspaces_dir()), workspaceTimer_(this), dirtyTimer_(this), autosaveTimer_(this), volumeTimer_(this), typesTimer_(this) {
 #ifdef __WXMSW__
     SetIcon(wxICON(aaaa));  // from app.rc
 #else
@@ -193,7 +193,8 @@ MainFrame::MainFrame(AppContext& app, Session session)
         app_.pool->submit([this, types, key, p = app_.platform] {
             auto d = p->type_description(key);
             { std::lock_guard lock(types->mu); types->map[key] = d; }
-            CallAfter([this] { for (auto* pane : all_panes()) { pane->refresh_all_visuals(); } });
+            // Many types arrive in a burst: one repaint of what is on screen, shortly after the last one.
+            CallAfter([this] { typesTimer_.StartOnce(60); });
         });
         return {};
     };
@@ -344,6 +345,7 @@ MainFrame::MainFrame(AppContext& app, Session session)
     });
     Bind(wxEVT_TIMER, [this](wxTimerEvent& e) {
         if (e.GetId() == dirtyTimer_.GetId()) { flush_dirty(); }
+        else if (e.GetId() == typesTimer_.GetId()) { for (auto* pane : visible_panes()) { pane->refresh_all_visuals(); } }
         else if (e.GetId() == autosaveTimer_.GetId()) { save_session_now(); }
         else if (e.GetId() == volumeTimer_.GetId()) { poll_volumes(); }
         else if (e.GetId() == workspaceTimer_.GetId()) { on_workspace_timer(); }
@@ -399,6 +401,10 @@ MainFrame::~MainFrame() {
     dirtyTimer_.Stop();
     autosaveTimer_.Stop();
     volumeTimer_.Stop();
+    typesTimer_.Stop();
+    // Background tasks post their results to this frame and read its members: let them finish first
+    // (bounded: a call stuck on a dead network share must not keep the app from closing).
+    if (app_.pool) { app_.pool->wait_idle_for(std::chrono::seconds(3)); }
     Unbind(wxEVT_FSWATCHER, &MainFrame::on_fs_event, this);
     watcher_.reset();
     DestroyChildren();  // views use icons_/ctx_, which are destroyed before the wxFrame base class
@@ -449,9 +455,13 @@ void MainFrame::apply_settings() {
     wxFont f = wxSystemSettings::GetFont(wxSYS_DEFAULT_GUI_FONT);
     f.SetPointSize(std::clamp(app_.settings.fontSize, 6, 48));
     SetFont(f);
+    const auto& general = app_.settings.general;
     for (auto* p : all_panes()) {
         if (p) {
             p->SetFont(f);
+            if (p->model().options().showHidden != general.showHidden || p->model().options().showSystem != general.showSystem) {
+                p->set_show_hidden_everywhere(general.showHidden, general.showSystem);  // the checkbox in Settings acts at once
+            }
             p->refresh_all_visuals();
         }
     }
@@ -465,11 +475,13 @@ void MainFrame::apply_settings() {
 // ---------------------------------------------------------------------------------------------
 
 void MainFrame::register_commands() {
-    const auto hasSel = [this] { return active().model().selected_count() > 0 || active().focused_row().has_value(); };
+    const auto isFiles = [this] { return active().current_search_page() == nullptr; };
+    // Search-result tabs have no folder model: nothing is selected there, and commands must not act on
+    // the folder tab hidden behind it.
+    const auto hasSel = [this, isFiles] { return isFiles() && (active().model().selected_count() > 0 || active().focused_row().has_value()); };
     const auto always = std::function<bool()>{};
     const auto canCut = [this, hasSel] { return app_.platform->info().supports_cut_in_clipboard && hasSel(); };
     const auto twoPanes = [this] { return visible_panes().size() > 1; };
-    const auto isFiles = [this] { return active().current_search_page() == nullptr; };
 
     // ---- file
     add("file.new-folder", _("New &Folder"), "new-folder", "F7", [this] { new_folder(); }, isFiles);
@@ -629,8 +641,8 @@ void MainFrame::register_commands() {
     }, [this] { return workspaces_.size() > 1; });
     add("workspace.close", _("&Close Workspace"), "", "", [this] { close_workspace(workspaces_.active()); },
         [this] { return workspaces_.size() > 1; });
-    add("layout.save", _("Export Layout to &File..."), "", "", [this] { save_layout_file(); });
-    add("layout.load", _("Import Layout from F&ile..."), "", "", [this] { load_layout_file(); });
+    add("layout.save", _("Export Workspace to &File..."), "", "", [this] { save_layout_file(); });
+    add("layout.load", _("Import Workspace from F&ile..."), "", "", [this] { load_layout_file(); });
     add("pane.swap", _("S&wap Panes"), "", "Ctrl+Shift+W", [this] { swap_panes(); }, twoPanes);
     add("pane.open-in-other", _("Open Folder in &Other Pane"), "", "Ctrl+Shift+O", [this] {
         if (auto* o = other_pane()) { o->navigate(active().path()); }
@@ -825,7 +837,7 @@ void MainFrame::refresh_dynamic_menus() {
         goTargets_ = targets;
     }
     if (workspaceMenu_) {
-        trim(workspaceMenu_, 4);
+        trim(workspaceMenu_, 9);  // the fixed entries made in build_menus; the saved workspaces follow
         savedNames_ = savedWorkspaces_.list();
         const auto active = savedWorkspaces_.active();
         for (std::size_t i = 0; i < savedNames_.size(); ++i) {
@@ -948,6 +960,11 @@ void MainFrame::on_char_hook(wxKeyEvent& e) {
     auto* focus = wxWindow::FindFocus();
     const bool inText = dynamic_cast<wxTextCtrl*>(focus) != nullptr;
     if (inText && ui::ShortcutMap::is_plain_key(accel)) { e.Skip(); return; }  // typing wins
+    // Delete, Enter, F-less plain keys act on the file selection only while a file view has the focus:
+    // in the folder tree or on a favorites button they would hit a selection the user is not looking at.
+    // F-keys (F2, F5 ... ) stay global, as in Total Commander.
+    const bool functionKey = accel.starts_with("F") || accel.starts_with("Shift+F");
+    if (ui::ShortcutMap::is_plain_key(accel) && !functionKey && !in_content(focus) && accel != "Tab" && accel != "Shift+Tab") { e.Skip(); return; }
     if ((accel == "Tab" || accel == "Shift+Tab") && !in_content(focus)) { e.Skip(); return; }
     if (!commands_.run(*cmd)) { e.Skip(); }
 }
@@ -1735,7 +1752,11 @@ void MainFrame::refresh_workspace_tabs() {
         items.push_back(std::move(it));
     }
     workspaceTabs_->set_items(std::move(items), workspaces_.active());
-    if (titleBar_) { titleBar_->relayout(); }
+    if (titleBar_) {
+        titleBar_->relayout();
+        refresh_dynamic_menus();   // the saved names behind Ctrl+Alt+1..9 ...
+        install_accelerators();    // ... and their keys, which in title-bar mode live in an accelerator table
+    }
     // In the toolbar the strip is as wide as its tabs (within limits); the toolbar lays it out again.
     if (toolbar_ && workspaceTabs_->GetParent() == toolbar_) {
         const wxSize want(std::clamp(workspaceTabs_->natural_width(), FromDIP(170), FromDIP(640)), workspaceTabs_->GetBestSize().y);
@@ -1921,14 +1942,15 @@ void MainFrame::pane_activated(PanePanel* pane) {
     }
 }
 
-void MainFrame::pane_navigated(PanePanel* pane) {
+void MainFrame::pane_navigated(PanePanel* pane, bool tabSwitch) {
     if (!is_current_pane(pane)) { return; }  // loads of an off-screen workspace change nothing here
     if (pane == panes_[active_]) {
         { ui::perf::Scope sc("nav.update_title"); update_title(); }
         { ui::perf::Scope sc("nav.update_tree_follow"); update_tree_follow(); }
     }
     { ui::perf::Scope sc("nav.favorites_visit"); app_.favorites.visit(qc::to_utf8(pane->path())); }
-    if (!restoring_) { ui::perf::Scope sc("nav.apply_remembered_view"); apply_remembered_view(pane); }
+    // A folder's remembered view applies when it is entered, not each time its tab is selected.
+    if (!restoring_ && !tabSwitch) { ui::perf::Scope sc("nav.apply_remembered_view"); apply_remembered_view(pane); }
     { ui::perf::Scope sc("nav.note_setup_changed"); note_setup_changed(); }
     { ui::perf::Scope sc("nav.update_watches"); update_watches(); }
     if (syncNav_ && !inSync_) { sync_navigation_from(pane); }

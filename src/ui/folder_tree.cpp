@@ -138,10 +138,12 @@ wxTreeItemId FolderTree::add_node(const wxTreeItemId& parent, const wxString& la
 
 void FolderTree::set_roots(const std::vector<Root>& roots) {
     Freeze();
+    suppressSelect_ = true;  // deleting the selected item must not navigate the active pane
     DeleteChildren(GetRootItem());
     for (const auto& r : roots) {
         add_node(GetRootItem(), r.label, r.path);
     }
+    suppressSelect_ = false;
     Thaw();
     Refresh();
 }
@@ -155,7 +157,7 @@ void FolderTree::load_children(const wxTreeItemId& id) {
     const auto dir = n->path;
     const auto fsys = ctx_.fs;
     const auto post = ctx_.post;
-    const auto weak = wxWeakRef<wxTreeCtrl>(this);
+    const auto weak = alive_.token();
     ctx_.pool->submit([=, this] {
         auto interner = std::make_shared<StringInterner>();
         DirListing listing(interner);
@@ -170,7 +172,7 @@ void FolderTree::load_children(const wxTreeItemId& id) {
             return qc::natural_compare(a, b, false) < 0;
         });
         post([=, this] {
-            if (!weak || !id.IsOk()) {
+            if (weak.expired() || !id.IsOk()) {
                 return;
             }
             auto* nn = node(id);

@@ -131,7 +131,12 @@ void Screen::feed(std::string_view bytes) {
             if (utf8Left_ > 0) {
                 if ((b & 0xC0) == 0x80) {
                     utf8_ = (utf8_ << 6) | (b & 0x3F);
-                    if (--utf8Left_ == 0) { put(utf8_); }
+                    if (--utf8Left_ == 0) {
+                        // Overlong forms, surrogates and values past U+10FFFF are not characters.
+                        static constexpr std::uint32_t kMin[] = {0, 0, 0x80, 0x800, 0x10000};
+                        const bool bad = utf8_ < kMin[utf8Len_] || (utf8_ >= 0xD800 && utf8_ <= 0xDFFF) || utf8_ > 0x10FFFF;
+                        put(bad ? U'\uFFFD' : static_cast<char32_t>(utf8_));
+                    }
                     continue;
                 }
                 utf8Left_ = 0;
@@ -147,12 +152,15 @@ void Screen::feed(std::string_view bytes) {
             } else if ((b & 0xE0) == 0xC0) {
                 utf8_ = b & 0x1F;
                 utf8Left_ = 1;
+                utf8Len_ = 2;
             } else if ((b & 0xF0) == 0xE0) {
                 utf8_ = b & 0x0F;
                 utf8Left_ = 2;
+                utf8Len_ = 3;
             } else if ((b & 0xF8) == 0xF0) {
                 utf8_ = b & 0x07;
                 utf8Left_ = 3;
+                utf8Len_ = 4;
             } else {
                 put(U'�');
             }
@@ -231,6 +239,7 @@ void Screen::feed(std::string_view bytes) {
 
 void Screen::put(char32_t c) {
     if (lineDrawing_) { c = line_drawing(c); }
+    lastPrinted_ = c;
     const int w = char_width(c);
     if (w == 0) { return; }  // combining marks are not drawn on their own
     auto& rows = screen();
@@ -500,13 +509,17 @@ void Screen::csi(char final) {
     case 'J': erase_display(param(0, 0)); break;
     case 'K': erase_line(param(0, 0)); break;
     case 'X': erase_cells(cy_, cx_, cx_ + param(0, 1) - 1); break;
+    case 'b':  // REP: repeat the last printed character (ncurses draws long rules this way)
+        if (lastPrinted_ != 0) {
+            for (int n = std::min(param(0, 1), cols_ * rows_); n > 0; --n) { put(lastPrinted_); }
+        }
+        break;
     case '@': insert_cells(param(0, 1)); break;
     case 'P': delete_cells(param(0, 1)); break;
     case 'L': insert_lines(param(0, 1)); break;
     case 'M': delete_lines(param(0, 1)); break;
     case 'S': scroll_up(param(0, 1)); break;
     case 'T': if (lead == '\0') { scroll_down(param(0, 1)); } break;
-    case 'b': break;  // REP: repeat the previous character (rare; not kept)
     case 'm': if (lead == '\0') { sgr(); } break;
     case 'h': set_mode(true, lead == '?'); break;
     case 'l': set_mode(false, lead == '?'); break;
@@ -568,31 +581,58 @@ void Screen::set_mode(bool on, bool priv) {
     touch();
 }
 
+// SGR parameters are ';'-separated groups; ':' joins the sub-parameters of one group ("4:3" is a curly
+// underline, "38:2::r:g:b" a colour). A group's sub-parameters belong to it: they are not codes of their own.
 void Screen::sgr() {
-    const auto p = split_params(params_);
-    for (std::size_t i = 0; i < p.size(); ++i) {
-        const int v = p[i] < 0 ? 0 : p[i];
-        const auto extended = [&](Color& target) {  // 38;5;n  38;2;r;g;b  (also with ':')
-            if (i + 1 < p.size() && p[i + 1] == 5 && i + 2 < p.size()) {
-                target = Color::indexed(static_cast<std::uint8_t>(std::clamp(p[i + 2], 0, 255)));
-                i += 2;
-            } else if (i + 1 < p.size() && p[i + 1] == 2) {
-                // "38:2::r:g:b" has an empty colour-space field: skip it when four values follow.
-                std::size_t at = i + 2;
-                if (at + 3 < p.size() && p[at] < 0) { ++at; }
-                if (at + 2 < p.size()) {
-                    const auto c = [&](std::size_t k) { return static_cast<std::uint8_t>(std::clamp(p[k], 0, 255)); };
-                    target = Color::rgb(c(at), c(at + 1), c(at + 2));
-                    i = at + 2;
-                }
+    std::vector<std::vector<int>> groups(1);
+    int cur = -1;
+    const auto flush = [&] { groups.back().push_back(cur); cur = -1; };
+    for (const char c : params_) {
+        if (c >= '0' && c <= '9') {
+            cur = (cur < 0 ? 0 : cur) * 10 + (c - '0');
+            if (cur > 65535) { cur = 65535; }
+        } else if (c == ':') {
+            flush();
+        } else if (c == ';') {
+            flush();
+            groups.emplace_back();
+        }
+    }
+    flush();
+    const auto byte = [](int v) { return static_cast<std::uint8_t>(std::clamp(v, 0, 255)); };
+    // A colour from either form: "38;5;n" / "38;2;r;g;b" (following groups) or "38:5:n" / "38:2[:cs]:r:g:b" (sub-parameters).
+    // Returns the colour, or nothing if it is malformed; `i` is moved past what was used.
+    const auto colour = [&](std::size_t& i) -> std::optional<Color> {
+        const auto& g = groups[i];
+        if (g.size() > 1) {  // colon form
+            if (g[1] == 5 && g.size() > 2) { return Color::indexed(byte(g[2])); }
+            if (g[1] == 2 && g.size() >= 5) {
+                const std::size_t at = g.size() >= 6 ? g.size() - 3 : 2;  // skip the empty colour-space field
+                return Color::rgb(byte(g[at]), byte(g[at + 1]), byte(g[at + 2]));
             }
-        };
+            return std::nullopt;
+        }
+        const auto next = [&](std::size_t k) { return i + k < groups.size() ? groups[i + k][0] : -1; };
+        if (next(1) == 5 && i + 2 < groups.size()) {
+            const Color c = Color::indexed(byte(next(2)));
+            i += 2;
+            return c;
+        }
+        if (next(1) == 2 && i + 4 < groups.size()) {
+            const Color c = Color::rgb(byte(next(2)), byte(next(3)), byte(next(4)));
+            i += 4;
+            return c;
+        }
+        return std::nullopt;
+    };
+    for (std::size_t i = 0; i < groups.size(); ++i) {
+        const int v = groups[i][0] < 0 ? 0 : groups[i][0];
         switch (v) {
         case 0: attr_ = {}; break;
         case 1: attr_.bold = true; break;
         case 2: attr_.faint = true; break;
         case 3: attr_.italic = true; break;
-        case 4: attr_.underline = true; break;
+        case 4: attr_.underline = groups[i].size() < 2 || groups[i][1] != 0; break;  // "4:0" turns it off, "4:3" is a curly one
         case 7: attr_.inverse = true; break;
         case 8: attr_.hidden = true; break;
         case 9: attr_.strike = true; break;
@@ -603,10 +643,11 @@ void Screen::sgr() {
         case 27: attr_.inverse = false; break;
         case 28: attr_.hidden = false; break;
         case 29: attr_.strike = false; break;
-        case 38: extended(attr_.fg); break;
+        case 38: if (const auto c = colour(i)) { attr_.fg = *c; } break;
         case 39: attr_.fg = {}; break;
-        case 48: extended(attr_.bg); break;
+        case 48: if (const auto c = colour(i)) { attr_.bg = *c; } break;
         case 49: attr_.bg = {}; break;
+        case 58: (void)colour(i); break;  // underline colour: consumed so its numbers are not taken as codes, not drawn
         default:
             if (v >= 30 && v <= 37) { attr_.fg = Color::indexed(static_cast<std::uint8_t>(v - 30)); }
             else if (v >= 40 && v <= 47) { attr_.bg = Color::indexed(static_cast<std::uint8_t>(v - 40)); }
@@ -780,7 +821,12 @@ std::string encode_paste(std::string_view text, bool bracketed) {
         if (text[i] == '\r' && i + 1 < text.size() && text[i + 1] == '\n') { continue; }
         body += text[i] == '\n' ? '\r' : text[i];
     }
-    return bracketed ? "\x1b[200~" + body + "\x1b[201~" : body;
+    if (bracketed) {
+        // An ESC inside the text could close the bracket early ("\x1b[201~") and make the rest run as typed input.
+        std::erase(body, '\x1b');
+        return "\x1b[200~" + body + "\x1b[201~";
+    }
+    return body;
 }
 
 }  // namespace qc::term

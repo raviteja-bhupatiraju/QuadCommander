@@ -43,6 +43,11 @@ void ThreadPool::wait_idle() {
     idle_cv_.wait(lock, [this] { return queue_.empty() && active_ == 0; });
 }
 
+bool ThreadPool::wait_idle_for(std::chrono::milliseconds limit) {
+    std::unique_lock lock(mu_);
+    return idle_cv_.wait_for(lock, limit, [this] { return queue_.empty() && active_ == 0; });
+}
+
 void ThreadPool::run() {
     for (;;) {
         Task task;

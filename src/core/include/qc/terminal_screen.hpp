@@ -130,6 +130,8 @@ private:
     State state_ = State::Ground;
     std::uint32_t utf8_ = 0;
     int utf8Left_ = 0;
+    int utf8Len_ = 0;               // bytes in the sequence being decoded (to reject overlong forms)
+    char32_t lastPrinted_ = 0;      // for REP (CSI n b)
     std::string params_;  // CSI parameter bytes
     std::string intermediates_;
     std::string osc_;

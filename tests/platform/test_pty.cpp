@@ -72,4 +72,19 @@ TEST_CASE("pty: input reaches the program, the size reaches it too, and destroyi
     pty.reset();  // the shell ends with its terminal, and this does not hang
     CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(3));
 }
+
+TEST_CASE("pty: a big write to a program that is not reading does not block the caller") {
+    Sink sink;
+    qc::Pty::Options o;
+    o.command = "sleep 3";
+    auto pty = qc::Pty::start(o, sink.on_output(), sink.on_exit());
+    REQUIRE(pty);
+    const std::string big(4 * 1024 * 1024, 'x');  // far more than the tty's input queue holds
+    const auto start = std::chrono::steady_clock::now();
+    pty->write(big);
+    const auto took = std::chrono::steady_clock::now() - start;
+    CHECK(took < std::chrono::milliseconds(1000));  // it used to block until the program read, i.e. for the whole sleep
+    pty.reset();                                    // and tearing it down is quick too
+}
+
 #endif

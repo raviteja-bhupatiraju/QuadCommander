@@ -15,14 +15,14 @@ std::optional<std::vector<std::string>> split_words(std::string_view s) {
         if (c == '\'' || c == '"') {
             const auto close = [&] {
                 for (std::size_t j = i + 1; j < s.size(); ++j) {
-                    if (c == '"' && s[j] == '\\' && j + 1 < s.size()) { ++j; continue; }
+                    if (c == '"' && s[j] == '\\' && j + 1 < s.size() && s[j + 1] == '"') { ++j; continue; }  // \" only: other backslashes are path separators
                     if (s[j] == c) return j;
                 }
                 return std::string_view::npos;
             }();
             if (close == std::string_view::npos) return std::nullopt;
             for (std::size_t j = i + 1; j < close; ++j) {
-                if (c == '"' && s[j] == '\\' && j + 1 < close) ++j;
+                if (c == '"' && s[j] == '\\' && j + 1 < close && s[j + 1] == '"') ++j;
                 cur.push_back(s[j]);
             }
             in_word = true;

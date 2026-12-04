@@ -47,7 +47,7 @@ private:
     Settings work_;
     // general / appearance
     wxChoice *layout_, *startup_, *theme_, *verbosity_;
-    wxCheckBox *hidden_, *remember_, *confirm_[5];
+    wxCheckBox *hidden_, *remember_, *confirm_[3];
     wxSpinCtrl* font_;
     wxCheckBox* titleTabs_ = nullptr;
     wxChoice* terminalShellChoice_;  // system default, the discovered shells, custom

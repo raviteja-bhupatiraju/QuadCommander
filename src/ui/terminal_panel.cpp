@@ -400,9 +400,11 @@ TerminalPanel::TerminalPanel(wxWindow* parent)
         const auto c = cell_at(e.GetPosition());
         if (!c) { return; }
         const auto& row = screen_.line(c->line).cells;
-        int a = c->col, b = c->col;
+        const int len = static_cast<int>(row.size());
+        int a = std::min(c->col, std::max(0, len - 1)), b = a;  // a scrollback row can be shorter than the column clicked
+        if (len == 0) { return; }
         while (a > 0 && word_char(row[static_cast<std::size_t>(a - 1)].ch)) { --a; }
-        while (b + 1 < static_cast<int>(row.size()) && word_char(row[static_cast<std::size_t>(b + 1)].ch)) { ++b; }
+        while (b + 1 < len && word_char(row[static_cast<std::size_t>(b + 1)].ch)) { ++b; }
         selA_ = Pos{c->line, a};
         selB_ = Pos{c->line, b};
         Refresh();
@@ -425,6 +427,11 @@ TerminalPanel::TerminalPanel(wxWindow* parent)
 }
 
 TerminalPanel::~TerminalPanel() {
+    {
+        std::lock_guard lock(mu_);
+        closing_ = true;  // a reader waiting for room must not keep the join below from finishing
+    }
+    spaceCv_.notify_all();
     pty_.reset();  // ends the shell and joins the reader before anything it calls into goes away
 }
 
@@ -465,7 +472,8 @@ bool TerminalPanel::start(const std::filesystem::path& dir, const std::string& s
                       [this] {
                           exited_ = true;
                           CallAfter([this] {
-                              if (onExited) { onExited(); }
+                              // A copy: the handler closes this very terminal, which destroys `onExited` while it runs.
+                              if (const auto done = onExited) { done(); }
                           });
                       },
                       &error);
@@ -487,7 +495,12 @@ void TerminalPanel::refresh() { Refresh(); }
 // ---- output -------------------------------------------------------------------------------------
 
 void TerminalPanel::on_output(std::string bytes) {
-    std::lock_guard lock(mu_);
+    constexpr std::size_t kMaxPending = 4 * 1024 * 1024;
+    std::unique_lock lock(mu_);
+    // `cat hugefile` or `yes` outruns the screen: the reader waits (the shell then blocks on its own
+    // output) instead of piling up memory without limit.
+    spaceCv_.wait(lock, [&] { return pending_.size() < kMaxPending || closing_; });
+    if (closing_) { return; }
     pending_ += bytes;
     if (!flushQueued_) {
         flushQueued_ = true;
@@ -496,12 +509,21 @@ void TerminalPanel::on_output(std::string bytes) {
 }
 
 void TerminalPanel::flush_output() {
+    // At most a slice per turn: the window keeps handling input and painting while a flood is drained.
+    constexpr std::size_t kSlice = 256 * 1024;
     std::string bytes;
     {
         std::lock_guard lock(mu_);
-        bytes = std::exchange(pending_, {});
-        flushQueued_ = false;
+        if (pending_.size() <= kSlice) {
+            bytes = std::exchange(pending_, {});
+            flushQueued_ = false;
+        } else {
+            bytes = pending_.substr(0, kSlice);
+            pending_.erase(0, kSlice);
+            CallAfter([this] { flush_output(); });  // the rest, after other events
+        }
     }
+    spaceCv_.notify_all();
     if (!firstOutputLogged_) {  // what the shell itself needs: its own start-up, not ours
         firstOutputLogged_ = true;
         qc::log(LogLevel::Info, "terminal: first output after " + std::to_string(ms_since(startedAt_)) + " ms");

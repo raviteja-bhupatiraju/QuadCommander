@@ -20,7 +20,15 @@ std::string WorkspaceStore::sanitize(std::string_view name) {
     }
     if (out.size() > 64) {
         out.resize(64);
+        while (!out.empty() && (static_cast<unsigned char>(out.back()) & 0xC0) == 0x80) { out.pop_back(); }  // not inside a UTF-8 sequence
+        if (!out.empty() && static_cast<unsigned char>(out.back()) >= 0xC0) { out.pop_back(); }               // a cut-off lead byte
     }
+    // Windows device names cannot be file names ("CON", "NUL.qcl" ...).
+    std::string upper = out.substr(0, out.find('.'));
+    std::ranges::transform(upper, upper.begin(), [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+    static constexpr std::string_view kDevices[] = {"CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+                                                    "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"};
+    if (std::ranges::find(kDevices, upper) != std::end(kDevices)) { out += '_'; }
     return out.empty() ? "Workspace" : out;
 }
 

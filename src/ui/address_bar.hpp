@@ -1,6 +1,7 @@
 // Address bar: clickable breadcrumbs with sibling-folder dropdowns, switching to an editable
 // text field (Ctrl+L or a click on empty space) with off-thread autocomplete.
 #pragma once
+#include "alive.hpp"
 #include <vector>
 #include <wx/panel.h>
 
@@ -26,8 +27,10 @@ public:
     bool editing() const;
     std::function<void(const std::filesystem::path&)> onNavigate;
     std::function<void()> onGotFocus;
+    std::function<void()> onEditDone;  // Enter or Escape ended editing: the pane puts the keyboard back on the list
 
 private:
+    Alive alive_;  // for work that finishes on a worker thread
     void rebuild_crumbs();
     void end_edit(bool commit);
     void show_siblings(const std::filesystem::path& crumb, wxWindow* anchor);
