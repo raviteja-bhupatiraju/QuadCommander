@@ -195,6 +195,15 @@ TEST_CASE("trash handles directories, symlinks and errors") {
     CHECK(entry_count(roots.home_trash / "info") == 2);  // failures leave no stray info files
 }
 
+TEST_CASE("trash accepts a folder path with a trailing slash") {
+    TempDir d;
+    const auto roots = roots_in(d);
+    write_file(d.path() / "dir" / "f", "x");
+    REQUIRE_FALSE(trash_item(roots, d.path() / "dir" / ""));
+    CHECK(read_file(roots.home_trash / "files" / "dir" / "f") == "x");
+    CHECK_FALSE(fs::exists(d.path() / "dir"));
+}
+
 TEST_CASE("trash on another volume uses the topdir trash, or falls back to the home trash") {
     TempDir home;
     std::error_code ec;
@@ -495,3 +504,12 @@ TEST_CASE("linux icons defer to the UI theme") {
 #else
 TEST_CASE("linux tests are skipped on this platform") { CHECK(true); }
 #endif
+
+TEST_CASE("fast_copy_file staged writes the destination in place, replacing a stale partial") {
+    TempDir d;
+    write_file(d.path() / "s", "fresh");
+    write_file(d.path() / "t", "stale and longer");
+    REQUIRE_FALSE(fast_copy_file(d.path() / "s", d.path() / "t", {}, {}, CopyOptions{.overwrite = true, .staged = true}));
+    CHECK(read_file(d.path() / "t") == "fresh");
+    CHECK(entry_count(d.path()) == 2);
+}

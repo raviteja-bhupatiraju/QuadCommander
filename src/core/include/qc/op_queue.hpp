@@ -3,6 +3,7 @@
 #pragma once
 #include <condition_variable>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -63,7 +64,7 @@ private:
         std::shared_ptr<IFileSystem> fs;
         std::shared_ptr<IConflictResolver> resolver;
         OpOptions options;
-        std::optional<JobSummary> summary;
+        std::shared_ptr<const JobSummary> summary;  // shared with on_finished listeners: never copied
     };
 
     void schedule_locked();

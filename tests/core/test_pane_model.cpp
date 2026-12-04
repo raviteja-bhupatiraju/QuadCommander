@@ -1,7 +1,9 @@
 #include <doctest/doctest.h>
 
+#include <cerrno>
 #include <queue>
 
+#include "qc/listing.hpp"
 #include "qc/pane_model.hpp"
 
 namespace {
@@ -233,4 +235,74 @@ TEST_CASE("PaneModel measures folder sizes on demand and keeps them across refre
     h.model->navigate("/d");
     h.settle();
     CHECK(size_of("big") == -1);  // dropped on navigation
+}
+
+namespace {
+// Lists the real rows, then reports a read error the way RealFs does after EIO.
+struct PartialFs : qc::ForwardingFs {
+    using ForwardingFs::ForwardingFs;
+    std::error_code list(const std::filesystem::path& dir, qc::StringInterner& in, const qc::BatchSink& sink,
+                         const qc::CancelToken& c, std::size_t n) override {
+        const auto ec = ForwardingFs::list(dir, in, sink, c, n);
+        return ec ? ec : qc::partial_listing_error(EIO);
+    }
+};
+struct ErrorLog : qc::PaneObserver {
+    std::vector<std::string> notices;
+    void on_error(const std::filesystem::path&, std::error_code, const std::string& n) override {
+        notices.push_back(n);
+    }
+};
+}  // namespace
+
+TEST_CASE("PaneModel keeps the rows of a partial listing, reports it and stays put") {
+    qc::ThreadPool pool{2};
+    std::mutex mu;
+    std::queue<std::function<void()>> q;
+    auto mem = std::make_shared<qc::MemFs>();
+    mem->add_file("/a/x", 1);
+    mem->add_file("/b/y", 1);
+    mem->add_file("/b/z", 1);
+    auto model = qc::PaneModel::create({std::make_shared<PartialFs>(mem), &pool, [&](std::function<void()> f) {
+                                            std::lock_guard l(mu);
+                                            q.push(std::move(f));
+                                        }, false});
+    ErrorLog log;
+    model->add_observer(&log);
+    const auto drain = [&] {
+        for (int i = 0; i < 4000; ++i) {
+            std::function<void()> f;
+            {
+                std::lock_guard l(mu);
+                if (q.empty() && !model->loading()) { break; }
+                if (!q.empty()) { f = std::move(q.front()); q.pop(); }
+            }
+            f ? f() : std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    };
+    model->navigate("/a");
+    drain();
+    model->navigate("/b");
+    drain();
+    CHECK(model->path() == "/b");  // no fall back to the previous folder
+    CHECK(model->row_count() == 2);
+    REQUIRE(log.notices.size() >= 1);
+    CHECK(log.notices.back().find("partly listed") != std::string::npos);
+    model->remove_observer(&log);
+}
+
+TEST_CASE("PaneModel size stamping updates in place and shown_bytes follows streamed rows") {
+    Harness h;
+    h.mem->add_file("/d/big/a", 100);
+    h.mem->add_file("/d/f", 3);
+    h.model->navigate("/d");
+    h.settle();
+    CHECK(h.model->shown_bytes() == 3);
+    h.model->calculate_folder_sizes();
+    h.settle();
+    CHECK(h.model->shown_bytes() == 103);  // the cached total was dropped when the size arrived
+    h.mem->add_file("/d/g", 10);
+    h.model->navigate("/d");
+    h.settle();
+    CHECK(h.model->shown_bytes() == 13);   // folder sizes are dropped on navigation; rows were re-streamed
 }

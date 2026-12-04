@@ -2,6 +2,8 @@
 // drawn here from a qc::term::Screen. Everything is an ordinary window of this app: focus, keys,
 // painting and Unicode do not depend on another process's window.
 #pragma once
+#include <wx/graphics.h>
+#include <wx/timer.h>
 #include <wx/window.h>
 
 #include <atomic>
@@ -10,6 +12,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -57,6 +60,7 @@ public:
 
     std::function<void()> onToggleKey;  // unused: F4 reaches the app's own shortcut
     std::function<void()> onExited;     // the shell ended (exit, Ctrl+D, ...)
+    std::function<void(const std::string&)> onTitle;  // the program set a window title (OSC 0/2)
 
 private:
     struct Pos {
@@ -68,13 +72,22 @@ private:
     void flush_output();
     void send(const std::string& bytes);
     void paint();
+    void request_refresh();  // a repaint, at most about 60 times a second
+    bool blinks() const;
+    void blink_tick();
+    void invalidate_fonts();
+    const wxGraphicsFont& graphics_font(const wxColour& fg, bool bold, bool italic, bool underline, bool strike);
     void fit_screen();
     void set_font_points(int points);
     std::uint64_t top_line() const;  // first line shown
     std::optional<Pos> cell_at(wxPoint p) const;
     bool selected(std::uint64_t line, int col) const;
+    std::string selection_text() const;
+    void put_text(const std::string& text, bool primary);  // the clipboard, or the primary selection (GTK; elsewhere only the clipboard is used)
     void copy_selection();
-    void paste();
+    void paste(bool primary = false);
+    void select_line(std::uint64_t line);  // with the rows it is soft-wrapped over
+    bool is_triple_click(const Pos& p);
     void scroll_view(int lines);  // positive: back into the scrollback
     void on_char_hook(wxKeyEvent& e);
     void on_char(wxKeyEvent& e);
@@ -93,7 +106,17 @@ private:
     std::string pending_;
     bool flushQueued_ = false;
     std::atomic<bool> exited_{false};
-    wxFont font_, bold_;
+    wxFont font_, bold_, symbolFont_;
+    std::map<std::uint64_t, wxGraphicsFont> graphicsFonts_;  // by colour and style: building one is costly
+    int runMax_ = 1 << 20;  // cells drawn as one text run: 1 for fonts whose advance is not a whole number of pixels
+    wxTimer blink_{this, wxWindow::NewControlId()};    // runs while the panel has the focus
+    wxTimer repaint_{this, wxWindow::NewControlId()};  // one-shot: the repaint that was held back
+    bool cursorOn_ = true;
+    std::uint64_t seenGeneration_ = ~std::uint64_t{0};
+    std::string seenTitle_;
+    std::chrono::steady_clock::time_point lastRefresh_;
+    std::optional<Pos> doubleClick_;
+    std::chrono::steady_clock::time_point doubleClickAt_;
     int fontPoints_ = 10;
     wxSize cell_{8, 16};
     std::optional<std::uint64_t> viewTop_;  // scrolled back: first line shown; nullopt: follow the end

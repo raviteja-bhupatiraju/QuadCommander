@@ -8,6 +8,7 @@
 #include <deque>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace qc::term {
@@ -28,6 +29,9 @@ struct Attr {
     bool operator==(const Attr&) const = default;
 };
 
+// A cell holding a base character with combining marks has ch >= kClusterBase: Screen::cluster() gives its characters.
+constexpr char32_t kClusterBase = 0x110000;
+
 struct Cell {
     char32_t ch = U' ';
     std::uint8_t width = 1;  // 1; 2 for the left half of a wide character; 0 for its right half
@@ -38,6 +42,7 @@ struct Cell {
 struct Row {
     std::vector<Cell> cells;
     bool wrapped = false;  // the text continues on the next row (soft wrap)
+    bool widePad = false;  // wrapped, and the last cell is only padding because a wide character did not fit
 };
 
 // Columns a character takes: 0 (combining marks, zero-width), 1, or 2 (CJK, emoji, fullwidth).
@@ -64,6 +69,8 @@ public:
     int cursor_x() const noexcept { return cx_; }
     int cursor_y() const noexcept { return cy_; }
     bool cursor_visible() const noexcept { return cursorVisible_; }
+    int cursor_style() const noexcept { return cursorStyle_; }  // DECSCUSR: 0/1/2 block, 3/4 underline, 5/6 bar; odd and 0 blink
+    std::u32string_view cluster(char32_t ch) const noexcept;  // characters of a cell with ch >= kClusterBase, else empty
     bool app_cursor_keys() const noexcept { return appCursor_; }
     bool bracketed_paste() const noexcept { return bracketedPaste_; }
     bool alt_screen() const noexcept { return alt_; }
@@ -90,6 +97,9 @@ private:
     void touch() { ++generation_; }
 
     void put(char32_t c);
+    void attach_mark(char32_t mark);
+    bool in_line_drawing() const noexcept { return lineSet_[shiftOut_ ? 1 : 0]; }
+    void reflow_main(int cols, int rows);
     void control(char c);
     void escape(char final);
     void csi(char final);
@@ -128,13 +138,16 @@ private:
     Attr attr_;
     int top_ = 0, bottom_ = 0;  // scroll region, inclusive
     bool autowrap_ = true, cursorVisible_ = true, appCursor_ = false, bracketedPaste_ = false, alt_ = false;
-    bool insert_ = false, originMode_ = false, lineDrawing_ = false;
+    bool insert_ = false, originMode_ = false, shiftOut_ = false;
+    std::array<bool, 2> lineSet_{};  // G0 and G1 designated as DEC line drawing
+    int cursorStyle_ = 0;
     int mouseMode_ = 0;
     bool mouseSgr_ = false, focusEvents_ = false;
     struct Saved {
         int x = 0, y = 0;
         Attr attr;
-        bool pendingWrap = false, lineDrawing = false, originMode = false;
+        bool pendingWrap = false, originMode = false, shiftOut = false;
+        std::array<bool, 2> lineSet{};
     } saved_, altSaved_;
 
     State state_ = State::Ground;
@@ -149,6 +162,8 @@ private:
     std::string osc_;
     std::string title_;
     std::string replies_;
+    std::vector<std::u32string> clusters_;  // base character + combining marks, by cell value - kClusterBase
+    std::unordered_map<std::u32string, char32_t> clusterIds_;
 };
 
 // Bytes for a key press, as xterm sends them. `key` names: "Up", "Down", "Left", "Right", "Home",

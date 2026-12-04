@@ -253,3 +253,107 @@ TEST_CASE("terminal: one-column screen, selection starting inside a wide charact
     s.feed("\xE6\x97\xA5" "ab");
     CHECK(s.text(s.first_line(), 1, s.first_line(), 5) == "\xE6\x97\xA5" "ab");
 }
+
+namespace {
+std::string all_text(const Screen& s) {
+    auto t = s.text(s.first_line(), 0, s.first_line() + s.line_count() - 1, s.cols() - 1);
+    while (!t.empty() && t.back() == '\n') t.pop_back();
+    return t;
+}
+}  // namespace
+
+TEST_CASE("terminal: resize reflows soft-wrapped lines and keeps the cursor on its character") {
+    Screen s(5, 4);
+    s.feed("abcdefgh");
+    s.resize(3, 4);  // abc / def / gh
+    CHECK(row_text(s, 0) == "abc");
+    CHECK(row_text(s, 1) == "def");
+    CHECK(row_text(s, 2) == "gh");
+    CHECK(s.screen_row(0).wrapped);
+    CHECK(s.screen_row(1).wrapped);
+    CHECK(!s.screen_row(2).wrapped);
+    CHECK(all_text(s) == "abcdefgh");
+    CHECK(s.cursor_y() == 2);
+    CHECK(s.cursor_x() == 2);
+    s.resize(5, 4);  // wrapped, narrowed and widened again: the text is back
+    CHECK(row_text(s, 0) == "abcde");
+    CHECK(row_text(s, 1) == "fgh");
+    CHECK(s.cursor_y() == 1);
+    CHECK(s.cursor_x() == 3);
+    s.resize(10, 4);
+    CHECK(row_text(s, 0) == "abcdefgh");
+    CHECK(s.cursor_y() == 0);
+    CHECK(s.cursor_x() == 8);
+}
+
+TEST_CASE("terminal: reflow includes the scrollback, wide characters and leaves the alternate screen alone") {
+    Screen s(8, 2);
+    s.feed("aaaabbbbcc\r\nd\r\ne");  // the first line wraps and has scrolled into the scrollback
+    CHECK(s.scrollback_size() == 2);
+    s.resize(4, 2);
+    CHECK(all_text(s) == "aaaabbbbcc\nd\ne");
+    CHECK(s.scrollback_size() == 3);
+    s.resize(8, 2);
+    CHECK(all_text(s) == "aaaabbbbcc\nd\ne");
+    CHECK(s.scrollback_size() == 2);
+
+    Screen w(4, 3);
+    w.feed("abc\xE6\x97\xA5");  // the wide character wraps and leaves a padding cell
+    w.resize(6, 3);
+    CHECK(row_text(w, 0) == "abc\xE6\x97\xA5");
+    CHECK(row_text(w, 1).empty());
+    w.resize(4, 3);
+    CHECK(row_text(w, 0) == "abc");
+    CHECK(w.screen_row(1).cells[0].ch == U'日');
+
+    Screen a(6, 2);
+    a.feed("main\x1b[?1049h\x1b[Hhello!");
+    a.resize(3, 2);  // the alternate screen is cut, not reflowed
+    CHECK(row_text(a, 0) == "hel");
+    CHECK(row_text(a, 1).empty());
+    a.feed("\x1b[?1049l");
+    CHECK(all_text(a) == "main");
+}
+
+TEST_CASE("terminal: overwriting or erasing a soft-wrapped row clears its wrapped flag") {
+    Screen s(5, 3);
+    s.feed("abcdefg");
+    CHECK(s.screen_row(0).wrapped);
+    s.feed("\x1b[Hxy");  // new text from column 0
+    CHECK(!s.screen_row(0).wrapped);
+    CHECK(s.text(s.first_line(), 0, s.first_line() + 1, 4) == "xycde\nfg");
+
+    Screen e(5, 3);
+    e.feed("abcdefg\x1b[1;3H\x1b[K");  // erase to the end of the row
+    CHECK(!e.screen_row(0).wrapped);
+    Screen d(5, 3);
+    d.feed("abcdefg\x1b[1;1H\x1b[2J");
+    CHECK(!d.screen_row(0).wrapped);
+}
+
+TEST_CASE("terminal: SO and SI switch between G0 and G1, line drawing only where designated") {
+    Screen s(10, 2);
+    s.feed("\x0eq\x0f");  // G1 is not line drawing: plain q
+    CHECK(row_text(s, 0) == "q");
+    s.feed("\x1b)0\x0eq\x0fq");  // G1 designated: SO shows line drawing, SI is back to G0
+    CHECK(row_text(s, 0) == "q\xE2\x94\x80q");
+    s.feed("\x1b(0q\x0eq\x0fq\x1b(B");  // G0 designated; SO still uses G1
+    CHECK(row_text(s, 0) == "q\xE2\x94\x80q\xE2\x94\x80\xE2\x94\x80\xE2\x94\x80");
+}
+
+TEST_CASE("terminal: combining marks join the previous cell; DECSCUSR sets the cursor style") {
+    Screen s(10, 2);
+    s.feed("e\xCC\x81x");  // e + combining acute, x
+    const auto& r = s.screen_row(0);
+    CHECK(r.cells[0].ch >= qc::term::kClusterBase);
+    CHECK(s.cluster(r.cells[0].ch) == std::u32string_view(U"é"));
+    CHECK(r.cells[1].ch == U'x');
+    CHECK(s.cursor_x() == 2);
+    CHECK(row_text(s, 0) == "e\xCC\x81x");
+
+    CHECK(s.cursor_style() == 0);
+    s.feed("\x1b[5 q");
+    CHECK(s.cursor_style() == 5);
+    s.feed("\x1b[2 q");
+    CHECK(s.cursor_style() == 2);
+}

@@ -71,13 +71,37 @@ TEST_CASE("plan rejects folder into itself and into a descendant") {
 TEST_CASE("plan rejects overwriting a file with itself") {
     auto m = sample_tree();
     SUBCASE("same path") {
-        CHECK(has_issue(plan_of(*m, OpKind::Copy, {"/src/a.txt"}, "/src"), PlanIssue::Code::SelfOverwrite));
         CHECK(has_issue(plan_of(*m, OpKind::Move, {"/src/a.txt"}, "/src"), PlanIssue::Code::SelfOverwrite));
     }
     SUBCASE("same file reached through a hard link") {
         m->add_dir("/other");
         REQUIRE_FALSE(m->create_hardlink("/src/a.txt", "/other/a.txt"));
         CHECK(has_issue(plan_of(*m, OpKind::Copy, {"/src/a.txt"}, "/other"), PlanIssue::Code::SelfOverwrite));
+    }
+}
+
+TEST_CASE("copying into the same folder picks a unique name") {
+    auto m = sample_tree();
+    m->add_file("/src/a (2).txt", 1, 1);
+    SUBCASE("file keeps its extension") {
+        const auto plan = plan_of(*m, OpKind::Copy, {"/src/a.txt"}, "/src");
+        CHECK_FALSE(plan.has_errors());
+        REQUIRE(plan.steps.size() == 1);
+        CHECK(plan.steps[0].dst == fs::path("/src/a (3).txt"));
+    }
+    SUBCASE("folder") {
+        const auto plan = plan_of(*m, OpKind::Copy, {"/src/sub"}, "/src");
+        CHECK_FALSE(plan.has_errors());
+        CHECK(plan.steps.front().dst == fs::path("/src/sub (2)"));
+        CHECK(plan.steps.back().dst == fs::path("/src/sub (2)"));
+    }
+    SUBCASE("a folder into itself stays an error") {
+        CHECK(has_issue(plan_of(*m, OpKind::Copy, {"/src/sub"}, "/src/sub"), PlanIssue::Code::IntoSelf));
+    }
+    SUBCASE("and it runs") {
+        const auto summary = run_plan(m, plan_of(*m, OpKind::Copy, {"/src/a.txt"}, "/src"));
+        CHECK(summary.failed == 0);
+        CHECK(m->stat("/src/a (3).txt")->size == 100);
     }
 }
 
@@ -393,10 +417,38 @@ TEST_CASE("a failed cross-volume copy never deletes the source") {
     }
 }
 
+namespace {
+// Claims every path is on one volume, like bind mounts sharing st_dev: the planner picks rename, which then fails.
+struct OneVolumeFs final : ForwardingFs {
+    using ForwardingFs::ForwardingFs;
+    std::expected<std::uint64_t, std::error_code> volume_id(const fs::path&) override { return 1; }
+};
+}  // namespace
+
+TEST_CASE("a rename that crosses volumes falls back to copy and delete") {
+    auto m = sample_tree();
+    m->add_volume("/vol2", 2, std::uint64_t{1} << 40);
+    m->add_dir("/vol2/dst");
+    REQUIRE_FALSE(m->set_times("/src/sub", 555));
+    auto fake = std::make_shared<OneVolumeFs>(m);
+    const auto plan = plan_of(*fake, OpKind::Move, {"/src"}, "/vol2/dst");
+    REQUIRE(count_steps(plan, StepKind::Rename) == 1);
+    const auto s = run_plan(fake, plan);
+    CHECK(s.state == JobState::Completed);
+    CHECK(s.failed == 0);
+    CHECK_FALSE(m->exists("/src"));
+    CHECK(m->stat("/vol2/dst/src/sub/c.bin")->size == 300);
+    CHECK(m->stat("/vol2/dst/src/sub")->mtime == 555);
+    CHECK(names_in(*m, "/vol2/dst/src/sub") == std::vector<std::string>{"b.txt", "c.bin"});
+    REQUIRE(s.completed.size() == 1);
+    CHECK(s.completed[0].kind == StepKind::Rename);
+}
+
 TEST_CASE("permission denied on one item is recorded and the job continues; retry finishes it") {
     auto m = sample_tree();
     const auto denied = std::make_error_code(std::errc::permission_denied);
     m->inject_failure("/src/sub/b.txt", denied, FsOp::ReadData);
+    REQUIRE_FALSE(m->set_times("/src/sub", 555));
     const auto plan = plan_of(*m, OpKind::Copy, {"/src"}, "/dst");
     const auto s = run_plan(m, plan);
     CHECK(s.state == JobState::CompletedWithErrors);
@@ -410,10 +462,13 @@ TEST_CASE("permission denied on one item is recorded and the job continues; retr
 
     m->clear_failures();
     const auto retry = retry_plan(plan, s);
-    CHECK(retry.steps.size() == 1);
+    CHECK(count_steps(retry, StepKind::CopyFile) == 1);
+    CHECK(count_steps(retry, StepKind::FinishDir) == 2);  // the enclosing folders are stamped again
+    REQUIRE_FALSE(m->set_times("/dst/src/sub", 1));       // as if the first run's stamp was overwritten
     const auto again = run_plan(m, retry);
     CHECK(again.state == JobState::Completed);
     CHECK(m->stat("/dst/src/sub/b.txt")->size == 200);
+    CHECK(m->stat("/dst/src/sub")->mtime == 555);
 }
 
 TEST_CASE("a folder that cannot be created blocks its children; retry covers them") {

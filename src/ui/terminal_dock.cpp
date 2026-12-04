@@ -67,7 +67,13 @@ bool TerminalDock::add_terminal(const std::filesystem::path& dir, const std::str
     std::string name = qc::to_utf8(dir.filename());
     if (name.empty()) { name = qc::to_utf8(dir); }
     const wxString title = (label.empty() ? wxString() : label + wxString::FromUTF8(" \xC2\xB7 ")) + wx_from_utf8(name);
-    tabs_->AddPage(term, title + wxString::Format(" #%d", ++serial_), true, icon_bundle("terminal", icon_ink()));
+    const wxString suffix = wxString::Format(" #%d", ++serial_);
+    // The program's own window title (the shell's prompt sets one) names the tab once it has one.
+    term->onTitle = [this, term, title, suffix](const std::string& programTitle) {
+        const int idx = tabs_->GetPageIndex(term);
+        if (idx >= 0) { tabs_->SetPageText(static_cast<std::size_t>(idx), (programTitle.empty() ? title : wx_from_utf8(programTitle).Left(32)) + suffix); }
+    };
+    tabs_->AddPage(term, title + suffix, true, icon_bundle("terminal", icon_ink()));
     // Give the page its real size before the console is put into it.
     Layout();
     tabs_->SendSizeEvent();

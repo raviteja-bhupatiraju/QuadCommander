@@ -61,6 +61,32 @@ wxSize StateButton::DoGetBestSize() const {
     return wxSize(FromDIP(10) + icon + FromDIP(6) + w + FromDIP(10), std::max(h, icon) + FromDIP(8));
 }
 
+const wxBitmap& StateButton::icon_for_state(int kind, int px, const wxColour& text) {
+    if (const auto ink = icon_ink(); px != cachePx_ || ink != cacheInk_) {  // DPI or theme changed
+        iconCache_ = {};
+        cachePx_ = px;
+        cacheInk_ = ink;
+    }
+    wxBitmap& slot = iconCache_[static_cast<std::size_t>(kind)];
+    if (!slot.IsOk()) {
+        wxBitmap bmp = plain_bitmap(icon_, px);
+        if (bmp.IsOk() && kind > 0) {
+            // The icon is drawn in the theme ink colour; recolour it to match the label on coloured fills.
+            wxImage img = bmp.ConvertToImage();
+            for (int y = 0; y < img.GetHeight(); ++y) {
+                for (int x = 0; x < img.GetWidth(); ++x) {
+                    img.SetRGB(x, y, text.Red(), text.Green(), text.Blue());
+                }
+            }
+            bmp = wxBitmap(img);
+        } else if (bmp.IsOk()) {
+            bmp = bmp.ConvertToDisabled();
+        }
+        slot = bmp;
+    }
+    return slot;
+}
+
 void StateButton::paint() {
     wxAutoBufferedPaintDC dc(this);
     dc.SetBackground(wxBrush(GetParent()->GetBackgroundColour()));
@@ -82,19 +108,7 @@ void StateButton::paint() {
     dc.DrawRoundedRectangle(wxRect(size).Deflate(1), FromDIP(4));
     const int offset = pressed_ ? 1 : 0;  // pressed buttons sit one pixel lower
     const int icon = FromDIP(16);
-    wxBitmap bmp = plain_bitmap(icon_, icon);
-    if (bmp.IsOk() && (state_ == State::Dirty || flashing_)) {
-        wxImage img = bmp.ConvertToImage();
-        // The icon is drawn in the theme ink colour; recolour it to match the label on coloured fills.
-        for (int y = 0; y < img.GetHeight(); ++y) {
-            for (int x = 0; x < img.GetWidth(); ++x) {
-                img.SetRGB(x, y, text.Red(), text.Green(), text.Blue());
-            }
-        }
-        bmp = wxBitmap(img);
-    } else if (bmp.IsOk()) {
-        bmp = bmp.ConvertToDisabled();
-    }
+    const wxBitmap& bmp = icon_for_state(flashing_ ? 2 : state_ == State::Dirty ? 1 : 0, icon, text);
     int x = FromDIP(10);
     if (bmp.IsOk()) {
         dc.DrawBitmap(bmp, x, (size.y - icon) / 2 + offset, true);

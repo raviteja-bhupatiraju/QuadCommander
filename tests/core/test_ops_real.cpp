@@ -264,7 +264,7 @@ TEST_CASE("real plan rejects copying a folder into itself") {
     const auto plan = plan_of(*fsys, OpKind::Copy, {tmp.path / "a"}, tmp.path / "a/b");
     CHECK(plan.has_errors());
     CHECK(plan.steps.empty());
-    const auto self = plan_of(*fsys, OpKind::Copy, {tmp.path / "a/b/f"}, tmp.path / "a/b");
+    const auto self = plan_of(*fsys, OpKind::Move, {tmp.path / "a/b/f"}, tmp.path / "a/b");
     CHECK(std::ranges::any_of(self.issues, [](const PlanIssue& i) { return i.code == PlanIssue::Code::SelfOverwrite; }));
 }
 

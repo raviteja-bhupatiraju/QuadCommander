@@ -217,7 +217,7 @@ wxString monospace_face(const std::string& command, const std::string& preferred
 // Powerline separators, drawn here (as Windows Terminal does) so they join up whatever the font:
 // the arrows E0B0..E0B3 and the rounded caps E0B4..E0B7.
 // Private-use glyphs (Nerd Font icons, Powerline symbols) that ordinary fonts lack.
-bool is_private_use(char32_t c) { return (c >= 0xE000 && c <= 0xF8FF) || c >= 0xF0000; }
+bool is_private_use(char32_t c) { return (c >= 0xE000 && c <= 0xF8FF) || (c >= 0xF0000 && c < term::kClusterBase); }
 
 // The bundled Symbols Nerd Font, made available to this process only (Windows: embedded resource).
 // Returns its family name, or empty where it is not bundled (the installed fonts are used then).
@@ -364,19 +364,33 @@ TerminalPanel::TerminalPanel(wxWindow* parent)
     });
     Bind(wxEVT_SET_FOCUS, [this](wxFocusEvent& e) {
         if (screen_.focus_events()) { send("\x1b[I"); }
+        cursorOn_ = true;
+        blink_.Start(530);
         Refresh();
         e.Skip();
     });
     Bind(wxEVT_KILL_FOCUS, [this](wxFocusEvent& e) {
         if (screen_.focus_events()) { send("\x1b[O"); }
+        blink_.Stop();
+        cursorOn_ = true;
         Refresh();
         e.Skip();
     });
+    Bind(wxEVT_TIMER, [this](wxTimerEvent&) { blink_tick(); }, blink_.GetId());
+    Bind(wxEVT_TIMER, [this](wxTimerEvent&) {
+        lastRefresh_ = std::chrono::steady_clock::now();
+        Refresh();
+    }, repaint_.GetId());
     Bind(wxEVT_CHAR_HOOK, &TerminalPanel::on_char_hook, this);
     Bind(wxEVT_CHAR, &TerminalPanel::on_char, this);
     Bind(wxEVT_LEFT_DOWN, [this](wxMouseEvent& e) {
         SetFocus();
         if (mouse_down(e, 0)) { return; }
+        if (const auto c = cell_at(e.GetPosition()); c && is_triple_click(*c)) {
+            select_line(c->line);
+            Refresh();
+            return;
+        }
         selA_ = selB_ = cell_at(e.GetPosition());
         selecting_ = true;
         CaptureMouse();
@@ -391,7 +405,10 @@ TerminalPanel::TerminalPanel(wxWindow* parent)
             Refresh();
         }
     });
-    Bind(wxEVT_MIDDLE_DOWN, [this](wxMouseEvent& e) { SetFocus(); mouse_down(e, 1); });
+    Bind(wxEVT_MIDDLE_DOWN, [this](wxMouseEvent& e) {
+        SetFocus();
+        if (!mouse_down(e, 1)) { paste(true); }
+    });
     Bind(wxEVT_MIDDLE_UP, [this](wxMouseEvent& e) { mouse_up(e, 1); });
     Bind(wxEVT_RIGHT_DOWN, [this](wxMouseEvent& e) { SetFocus(); mouse_down(e, 2); });
     Bind(wxEVT_LEFT_UP, [this](wxMouseEvent& e) {
@@ -402,6 +419,7 @@ TerminalPanel::TerminalPanel(wxWindow* parent)
             selA_.reset();
             selB_.reset();
         }
+        if (const auto text = selection_text(); !text.empty()) { put_text(text, true); }  // selecting fills the primary selection (GTK)
         Refresh();
     });
     Bind(wxEVT_MOUSE_CAPTURE_LOST, [this](wxMouseCaptureLostEvent&) { selecting_ = false; mouseButton_ = -1; });
@@ -409,6 +427,13 @@ TerminalPanel::TerminalPanel(wxWindow* parent)
         if (mouse_down(e, 0)) { return; }  // a program that takes the mouse sees it as another press
         const auto c = cell_at(e.GetPosition());
         if (!c) { return; }
+        if (is_triple_click(*c)) {  // some toolkits send the third click as another double click
+            select_line(c->line);
+            Refresh();
+            return;
+        }
+        doubleClick_ = c;
+        doubleClickAt_ = std::chrono::steady_clock::now();
         const auto& row = screen_.line(c->line).cells;
         const int len = static_cast<int>(row.size());
         int a = std::min(c->col, std::max(0, len - 1)), b = a;  // a scrollback row can be shorter than the column clicked
@@ -553,10 +578,42 @@ void TerminalPanel::flush_output() {
     if (screen_.alt_screen()) { viewTop_.reset(); }  // a full-screen program has no scrollback to look at
     if (auto replies = screen_.take_replies(); !replies.empty()) { send(replies); }
     if (viewTop_ && *viewTop_ < screen_.first_line()) { viewTop_ = screen_.first_line(); }  // its lines left the scrollback
-    Refresh();
+    if (screen_.title() != seenTitle_) {
+        seenTitle_ = screen_.title();
+        if (onTitle) { onTitle(seenTitle_); }
+    }
+    if (screen_.generation() != seenGeneration_) {  // output that changed nothing visible needs no repaint
+        seenGeneration_ = screen_.generation();
+        cursorOn_ = true;  // the cursor shows solid while something happens
+        request_refresh();
+    }
+}
+
+void TerminalPanel::request_refresh() {
+    constexpr auto kFrame = std::chrono::milliseconds(16);
+    const auto since = std::chrono::steady_clock::now() - lastRefresh_;
+    if (since >= kFrame) {
+        lastRefresh_ = std::chrono::steady_clock::now();
+        Refresh();
+    } else if (!repaint_.IsRunning()) {
+        repaint_.StartOnce(static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(kFrame - since).count()) + 1);
+    }
+}
+
+bool TerminalPanel::blinks() const {
+    const int style = screen_.cursor_style();
+    return style == 0 || style % 2 == 1;
+}
+
+void TerminalPanel::blink_tick() {
+    const bool next = !blinks() || !cursorOn_;  // a steady cursor only needs to come back on
+    if (next == cursorOn_ || viewTop_) { return; }  // nothing to draw; or scrolled back: the cursor is not on screen
+    cursorOn_ = next;  // scrolled back: the cursor is not on screen
+    RefreshRect(wxRect(screen_.cursor_x() * cell_.x, screen_.cursor_y() * cell_.y, cell_.x * 2, cell_.y), false);
 }
 
 void TerminalPanel::send(const std::string& bytes) {
+    cursorOn_ = true;
     if (pty_ && !bytes.empty()) { pty_->write(bytes); }
 }
 
@@ -567,12 +624,30 @@ void TerminalPanel::set_font_points(int points) {
     if (!font_.IsOk()) { font_ = wxFont(wxFontInfo(fontPoints_).Family(wxFONTFAMILY_TELETYPE)); }
     font_.SetPointSize(fontPoints_);
     bold_ = font_.Bold();
+    symbolFont_ = font_;
+    if (!symbols_face().empty()) { symbolFont_.SetFaceName(symbols_face()); }
+    graphicsFonts_.clear();
     wxClientDC dc(this);
     dc.SetFont(font_);
     const wxSize m = dc.GetTextExtent("M");
     cell_ = wxSize(std::max(m.x, 1), std::max(dc.GetCharHeight(), 1));
+    runMax_ = dc.GetTextExtent(wxString(wxUniChar('M'), 16)).x == 16 * cell_.x ? 1 << 20 : 1;  // a fractional advance drifts along a run: one cell per run then
     fit_screen();
     Refresh();
+}
+
+const wxGraphicsFont& TerminalPanel::graphics_font(const wxColour& fg, bool bold, bool italic, bool underline, bool strike) {
+    const std::uint64_t key = (static_cast<std::uint64_t>(fg.GetRGB()) << 8) | (bold ? 1u : 0u) | (italic ? 2u : 0u) | (underline ? 4u : 0u) | (strike ? 8u : 0u);
+    auto it = graphicsFonts_.find(key);
+    if (it == graphicsFonts_.end()) {
+        if (graphicsFonts_.size() > 256) { graphicsFonts_.clear(); }  // true-colour text can name many colours
+        wxFont f = bold ? bold_ : font_;
+        if (italic) { f = f.Italic(); }
+        if (underline) { f.SetUnderlined(true); }
+        if (strike) { f.SetStrikethrough(true); }
+        it = graphicsFonts_.emplace(key, wxGraphicsRenderer::GetDefaultRenderer()->CreateFont(f, fg)).first;
+    }
+    return it->second;
 }
 
 void TerminalPanel::fit_screen() {
@@ -581,6 +656,11 @@ void TerminalPanel::fit_screen() {
     const int cols = std::max(sz.x / cell_.x, 2);
     const int rows = std::max(sz.y / cell_.y, 1);
     if (cols != screen_.cols() || rows != screen_.rows()) {
+        if (cols != screen_.cols()) {  // reflow renumbers the lines
+            selA_.reset();
+            selB_.reset();
+            viewTop_.reset();
+        }
         screen_.resize(cols, rows);
         if (pty_) { pty_->resize(cols, rows); }
         Refresh();
@@ -643,27 +723,66 @@ bool TerminalPanel::selected(std::uint64_t line, int col) const {
     return a <= p && p <= b;
 }
 
-void TerminalPanel::copy_selection() {
-    if (!selA_ || !selB_) { return; }
+std::string TerminalPanel::selection_text() const {
+    if (!selA_ || !selB_) { return {}; }
     const auto [a, b] = std::minmax(*selA_, *selB_);
-    const auto text = screen_.text(a.line, a.col, b.line, b.col);
+    return screen_.text(a.line, a.col, b.line, b.col);
+}
+
+void TerminalPanel::put_text(const std::string& text, bool primary) {
+#ifdef __WXGTK__
+    wxTheClipboard->UsePrimarySelection(primary);
+#else
+    if (primary) { return; }  // no primary selection here: selecting must not overwrite the clipboard
+#endif
     if (wxTheClipboard->Open()) {
         wxTheClipboard->SetData(new wxTextDataObject(wxString::FromUTF8(text)));
         wxTheClipboard->Close();
     }
+#ifdef __WXGTK__
+    wxTheClipboard->UsePrimarySelection(false);
+#endif
+}
+
+void TerminalPanel::copy_selection() {
+    if (const auto text = selection_text(); !text.empty()) { put_text(text, false); }
     selA_.reset();
     selB_.reset();
     Refresh();
 }
 
-void TerminalPanel::paste() {
-    if (!wxTheClipboard->Open()) { return; }
-    wxTextDataObject data;
-    if (wxTheClipboard->IsSupported(wxDF_UNICODETEXT) && wxTheClipboard->GetData(data)) {
-        viewTop_.reset();
-        send(term::encode_paste(data.GetText().utf8_string(), screen_.bracketed_paste()));
+void TerminalPanel::paste(bool primary) {
+#ifdef __WXGTK__
+    wxTheClipboard->UsePrimarySelection(primary);
+#else
+    (void)primary;  // the clipboard is all there is
+#endif
+    if (wxTheClipboard->Open()) {
+        wxTextDataObject data;
+        if (wxTheClipboard->IsSupported(wxDF_UNICODETEXT) && wxTheClipboard->GetData(data)) {
+            viewTop_.reset();
+            send(term::encode_paste(data.GetText().utf8_string(), screen_.bracketed_paste()));
+        }
+        wxTheClipboard->Close();
     }
-    wxTheClipboard->Close();
+#ifdef __WXGTK__
+    wxTheClipboard->UsePrimarySelection(false);
+#endif
+}
+
+void TerminalPanel::select_line(std::uint64_t line) {
+    std::uint64_t a = line, b = line;
+    const std::uint64_t end = screen_.first_line() + screen_.line_count();
+    while (a > screen_.first_line() && screen_.line(a - 1).wrapped) { --a; }
+    while (b + 1 < end && screen_.line(b).wrapped) { ++b; }
+    selA_ = Pos{a, 0};
+    selB_ = Pos{b, screen_.cols() - 1};
+}
+
+bool TerminalPanel::is_triple_click(const Pos& p) {
+    const bool triple = doubleClick_ && doubleClick_->line == p.line && ms_since(doubleClickAt_) < 500;
+    doubleClick_.reset();
+    return triple;
 }
 
 // ---- keyboard -----------------------------------------------------------------------------------
@@ -736,6 +855,8 @@ void TerminalPanel::paint() {
     dc.SetBackground(wxBrush(kDefaultBg));
     dc.Clear();
     const bool focused = HasFocus();
+    const int style = screen_.cursor_style();
+    const int shape = style < 3 ? 0 : style < 5 ? 1 : 2;  // block, underline, bar
     const std::uint64_t top = top_line();
     const bool atEnd = !viewTop_ || *viewTop_ >= screen_.first_line() + screen_.scrollback_size();
     const auto cursor_at = [&](int x, int y) {
@@ -748,7 +869,7 @@ void TerminalPanel::paint() {
         bool bold, italic, underline, strike, symbol;
     };
     std::vector<Run> runs;
-    std::optional<wxRect> hollowCursor;
+    std::optional<wxRect> cursorRect;
     for (int y = 0; y < screen_.rows(); ++y) {
         const std::uint64_t n = top + static_cast<std::uint64_t>(y);
         const auto& cells = screen_.line(n).cells;
@@ -769,10 +890,10 @@ void TerminalPanel::paint() {
             const auto& c0 = cells[static_cast<std::size_t>(x)];
             const bool cursorHere = cursor_at(x, y);
             auto [fg, bg] = look(c0, x);
-            if (cursorHere && focused) { std::swap(fg, bg); }  // block cursor
+            if (cursorHere && focused && cursorOn_ && shape == 0) { std::swap(fg, bg); }  // block cursor
             int end = x + std::max<int>(c0.width, 1);
             if (c0.width == 1 && c0.ch < 0x7F && !cursorHere) {
-                while (end < static_cast<int>(cells.size())) {
+                while (end < static_cast<int>(cells.size()) && end - x < runMax_) {
                     const auto& c = cells[static_cast<std::size_t>(end)];
                     if (c.width != 1 || c.ch >= 0x7F || cursor_at(end, y) || c.attr.bold != c0.attr.bold ||
                         c.attr.underline != c0.attr.underline || c.attr.strike != c0.attr.strike || c.attr.italic != c0.attr.italic ||
@@ -794,36 +915,27 @@ void TerminalPanel::paint() {
                 wxString text;
                 for (int i = x; i < end; ++i) {
                     const auto& c = cells[static_cast<std::size_t>(i)];
-                    if (c.width != 0) { text += wxUniChar(static_cast<unsigned int>(c.ch)); }
+                    if (c.ch >= term::kClusterBase) {
+                        for (const char32_t m : screen_.cluster(c.ch)) { text += wxUniChar(static_cast<unsigned int>(m)); }
+                    } else if (c.width != 0) {
+                        text += wxUniChar(static_cast<unsigned int>(c.ch));
+                    }
                 }
                 if (!text.empty() && text.find_first_not_of(' ') != wxString::npos) {
                     runs.push_back({text, r.GetPosition(), fg, c0.attr.bold, c0.attr.italic, c0.attr.underline, c0.attr.strike,
                                     is_private_use(c0.ch) && !symbols_face().empty()});
                 }
             }
-            if (cursorHere && !focused) { hollowCursor = wxRect(r.x, r.y, cell_.x * std::max<int>(c0.width, 1), cell_.y); }
+            if (cursorHere) { cursorRect = wxRect(r.x, r.y, cell_.x * std::max<int>(c0.width, 1), cell_.y); }
             x = end;
         }
     }
     if (!runs.empty()) {
         std::unique_ptr<wxGraphicsContext> gc(wxGraphicsContext::CreateFromUnknownDC(dc));
         if (gc) {
-            // A graphics font (a DirectWrite/Pango object) is built once per style and colour in this
-            // paint, not for each of the hundreds of runs on a screen.
-            std::map<std::uint64_t, wxGraphicsFont> fonts;
             for (const auto& run : runs) {
                 if (run.symbol) { continue; }  // drawn below: Direct2D cannot see the privately loaded symbols font
-                const std::uint64_t key = (static_cast<std::uint64_t>(run.fg.GetRGB()) << 8) | (run.bold ? 1u : 0u) | (run.italic ? 2u : 0u) |
-                                          (run.underline ? 4u : 0u) | (run.strike ? 8u : 0u);
-                auto it = fonts.find(key);
-                if (it == fonts.end()) {
-                    wxFont f = run.bold ? bold_ : font_;
-                    if (run.italic) { f = f.Italic(); }
-                    if (run.underline) { f.SetUnderlined(true); }
-                    if (run.strike) { f.SetStrikethrough(true); }
-                    it = fonts.emplace(key, gc->CreateFont(f, run.fg)).first;
-                }
-                gc->SetFont(it->second);
+                gc->SetFont(graphics_font(run.fg, run.bold, run.italic, run.underline, run.strike));
                 gc->DrawText(run.text, run.at.x, run.at.y);
             }
         }
@@ -832,17 +944,21 @@ void TerminalPanel::paint() {
     // so these runs use the plain DC. The graphics context above is gone by now, so nothing overlaps.
     for (const auto& run : runs) {
         if (!run.symbol) { continue; }
-        wxFont f = font_;
-        f.SetFaceName(symbols_face());
-        dc.SetFont(f.IsOk() ? f : font_);
+        dc.SetFont(symbolFont_);
         dc.SetTextForeground(run.fg);
         dc.SetBackgroundMode(wxPENSTYLE_TRANSPARENT);
         dc.DrawText(run.text, run.at);
     }
-    if (hollowCursor) {  // hollow cursor while the keyboard is elsewhere
+    if (cursorRect && !focused) {  // hollow cursor while the keyboard is elsewhere
         dc.SetPen(wxPen(kDefaultFg));
         dc.SetBrush(*wxTRANSPARENT_BRUSH);
-        dc.DrawRectangle(*hollowCursor);
+        dc.DrawRectangle(*cursorRect);
+    } else if (cursorRect && cursorOn_ && shape != 0) {
+        const int thick = std::max(2, cell_.y / 8);
+        dc.SetPen(*wxTRANSPARENT_PEN);
+        dc.SetBrush(wxBrush(kDefaultFg));
+        dc.DrawRectangle(shape == 1 ? wxRect(cursorRect->x, cursorRect->y + cursorRect->height - thick, cursorRect->width, thick)
+                                    : wxRect(cursorRect->x, cursorRect->y, thick, cursorRect->height));
     }
     if (!atEnd) {  // scrolled back: a thin thumb shows where
         const double total = static_cast<double>(screen_.line_count());

@@ -39,6 +39,7 @@ private:
     };
     void refresh();
     Row& row_for(const JobInfo& j);
+    void retire(Row& r);
     OperationQueue& queue_;
     wxBoxSizer* sizer_;
     std::map<JobId, Row> rows_;

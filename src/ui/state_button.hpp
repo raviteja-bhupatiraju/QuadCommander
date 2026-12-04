@@ -6,6 +6,7 @@
 #include <wx/control.h>
 #include <wx/timer.h>
 
+#include <array>
 #include <functional>
 
 namespace qc::ui {
@@ -27,12 +28,16 @@ protected:
 private:
     void paint();
     wxString current_text() const;
+    const wxBitmap& icon_for_state(int kind, int px, const wxColour& text);  // cached per state, size and ink
 
     wxString clean_, dirty_, flashText_;
     wxBitmapBundle icon_;
     State state_ = State::Clean;
     bool hover_ = false, pressed_ = false, flashing_ = false;
     wxTimer flashTimer_;
+    std::array<wxBitmap, 3> iconCache_;  // clean, dirty, flash
+    int cachePx_ = 0;
+    wxColour cacheInk_;
 };
 
 }  // namespace qc::ui

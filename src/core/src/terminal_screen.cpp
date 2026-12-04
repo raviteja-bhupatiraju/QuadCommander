@@ -4,6 +4,7 @@
 #include <array>
 #include <charconv>
 #include <optional>
+#include <ranges>
 #include <utility>
 
 namespace qc::term {
@@ -86,7 +87,77 @@ void split_params(std::string_view s, std::vector<int>& out) {
     out.push_back(cur);
 }
 
+bool is_blank(const Row& r) { return !r.wrapped && std::ranges::all_of(r.cells, [](const Cell& c) { return c == Cell{}; }); }
+
+Row blank_row_of(int cols) {
+    Row r;
+    r.cells.assign(static_cast<std::size_t>(cols), Cell{});
+    return r;
+}
+
+struct Reflowed {
+    std::vector<Row> rows;
+    std::size_t cursorRow = 0;
+    int cursorCol = 0;
+};
+
+// Re-lays out `src` (scrollback followed by the screen) for `cols` columns: soft-wrapped rows are joined into
+// logical lines and cut again. The cursor (row curRow, column curCol of `src`) stays on the same character.
+Reflowed reflow(std::vector<Row>& src, std::size_t curRow, int curCol, int cols) {
+    Reflowed out;
+    std::vector<Cell> line;
+    std::optional<std::size_t> cur;  // offset of the cursor in `line`
+    const auto emit = [&](Row& row) {
+        row.cells.resize(static_cast<std::size_t>(cols), Cell{});
+        out.rows.push_back(std::move(row));
+        row = Row{};
+    };
+    const auto lay_out = [&] {
+        if (cur && line.size() <= *cur) { line.resize(*cur + 1, Cell{}); }
+        std::size_t len = line.size();
+        for (const std::size_t keep = cur ? *cur + 1 : 0; len > keep && line[len - 1] == Cell{};) { --len; }  // blanks past the text
+        Row row;
+        for (std::size_t i = 0; i < len;) {
+            const Cell& c = line[i];
+            if (c.width == 0) { ++i; continue; }
+            const bool wide = c.width == 2 && cols >= 2 && i + 1 < len;
+            const int w = wide ? 2 : 1;
+            if (static_cast<int>(row.cells.size()) + w > cols) {
+                const bool pad = static_cast<int>(row.cells.size()) < cols;  // a wide character does not fit in the last column
+                if (pad) { row.cells.push_back(Cell{}); }
+                row.wrapped = true;
+                row.widePad = pad;
+                emit(row);
+            }
+            const std::size_t step = c.width == 2 && i + 1 < len ? 2 : 1;
+            if (cur && *cur >= i && *cur < i + step) {
+                out.cursorRow = out.rows.size();
+                out.cursorCol = static_cast<int>(row.cells.size());
+            }
+            row.cells.push_back(c);
+            if (wide) { row.cells.push_back(line[i + 1]); }
+            else { row.cells.back().width = 1; }
+            i += step;
+        }
+        emit(row);
+        line.clear();
+        cur.reset();
+    };
+    for (std::size_t i = 0; i < src.size(); ++i) {
+        const Row& r = src[i];
+        const std::size_t n = r.cells.size() - (r.wrapped && r.widePad && !r.cells.empty() ? 1 : 0);
+        if (i == curRow) { cur = line.size() + std::min(static_cast<std::size_t>(curCol), n); }
+        line.insert(line.end(), r.cells.begin(), r.cells.begin() + static_cast<std::ptrdiff_t>(n));
+        if (!r.wrapped || i + 1 == src.size()) { lay_out(); }
+    }
+    return out;
+}
+
 }  // namespace
+
+std::u32string_view Screen::cluster(char32_t ch) const noexcept {
+    return ch >= kClusterBase && ch - kClusterBase < clusters_.size() ? std::u32string_view(clusters_[ch - kClusterBase]) : std::u32string_view();
+}
 
 int char_width(char32_t c) {
     if (c < 0x20 || (c >= 0x7F && c < 0xA0)) { return 0; }
@@ -240,10 +311,13 @@ void Screen::feed(std::string_view bytes) {
 // ---- printing ---------------------------------------------------------------------------------
 
 void Screen::put(char32_t c) {
-    if (lineDrawing_) { c = line_drawing(c); }
+    if (in_line_drawing()) { c = line_drawing(c); }
     lastPrinted_ = c;
     const int w = std::min(char_width(c), cols_);  // a one-column screen shows wide characters narrow
-    if (w == 0) { return; }  // combining marks are not drawn on their own
+    if (w == 0) {
+        if (c >= 0xA0) { attach_mark(c); }  // a combining mark joins the cell before the cursor
+        return;
+    }
     auto& rows = screen();
     if (pendingWrap_ && autowrap_) {
         rows[static_cast<std::size_t>(cy_)].wrapped = true;
@@ -254,12 +328,15 @@ void Screen::put(char32_t c) {
     if (w == 2 && cx_ == cols_ - 1) {  // a wide character does not fit: it goes to the next row
         if (!autowrap_) { return; }
         rows[static_cast<std::size_t>(cy_)].cells[static_cast<std::size_t>(cx_)] = blank_cell();
-        rows[static_cast<std::size_t>(cy_)].wrapped = true;
+        rows[static_cast<std::size_t>(cy_)].wrapped = rows[static_cast<std::size_t>(cy_)].widePad = true;
         newline();
         cx_ = 0;
     }
     if (insert_) { insert_cells(w); }
-    auto& row = screen()[static_cast<std::size_t>(cy_)].cells;
+    auto& line = screen()[static_cast<std::size_t>(cy_)];
+    if (cx_ == 0) { line.wrapped = line.widePad = false; }  // new text from the start of the row: it no longer continues below
+    else if (cx_ + w >= cols_) { line.widePad = false; }
+    auto& row = line.cells;
     // Overwriting half of a wide character blanks its other half.
     const auto clear_partner = [&](int x) {
         if (x < 0 || x >= cols_) { return; }
@@ -276,6 +353,26 @@ void Screen::put(char32_t c) {
         cx_ = cols_ - 1;
         pendingWrap_ = true;
     }
+    touch();
+}
+
+void Screen::attach_mark(char32_t mark) {
+    auto& cells = screen()[static_cast<std::size_t>(cy_)].cells;
+    int x = pendingWrap_ ? cx_ : cx_ - 1;
+    if (x > 0 && cells[static_cast<std::size_t>(x)].width == 0) { --x; }  // the right half of a wide character
+    if (x < 0) { return; }
+    auto& cell = cells[static_cast<std::size_t>(x)];
+    std::u32string joined(cluster(cell.ch));
+    if (joined.empty()) { joined = std::u32string(1, cell.ch); }
+    if (joined.size() >= 8) { return; }
+    joined += mark;
+    auto it = clusterIds_.find(joined);
+    if (it == clusterIds_.end()) {
+        if (clusters_.size() >= 4096) { return; }  // the table is for the few accented letters a session shows
+        it = clusterIds_.emplace(joined, kClusterBase + static_cast<char32_t>(clusters_.size())).first;
+        clusters_.push_back(std::move(joined));
+    }
+    cell.ch = it->second;
     touch();
 }
 
@@ -299,8 +396,8 @@ void Screen::control(char c) {
         cx_ = 0;
         pendingWrap_ = false;
         break;
-    case 0x0E: lineDrawing_ = true; break;   // SO: G1 (treated as line drawing)
-    case 0x0F: lineDrawing_ = false; break;  // SI
+    case 0x0E: shiftOut_ = true; break;   // SO: use G1
+    case 0x0F: shiftOut_ = false; break;  // SI: use G0
     default: break;
     }
     touch();
@@ -351,7 +448,7 @@ void Screen::erase_cells(int y, int from, int to) {
     // Do not leave half of a wide character behind.
     if (from > 0 && row.cells[static_cast<std::size_t>(from - 1)].width == 2) { row.cells[static_cast<std::size_t>(from - 1)] = blank_cell(); }
     if (to + 1 < cols_ && row.cells[static_cast<std::size_t>(to + 1)].width == 0) { row.cells[static_cast<std::size_t>(to + 1)] = blank_cell(); }
-    if (to == cols_ - 1) { row.wrapped = false; }
+    if (to == cols_ - 1) { row.wrapped = row.widePad = false; }
     touch();
 }
 
@@ -435,7 +532,7 @@ void Screen::move_to(int x, int y) {
 
 void Screen::save_cursor() {
     auto& s = alt_ ? altSaved_ : saved_;
-    s = {cx_, cy_, attr_, pendingWrap_, lineDrawing_, originMode_};
+    s = {cx_, cy_, attr_, pendingWrap_, originMode_, shiftOut_, lineSet_};
 }
 
 void Screen::restore_cursor() {
@@ -444,7 +541,8 @@ void Screen::restore_cursor() {
     cy_ = std::min(s.y, rows_ - 1);
     attr_ = s.attr;
     pendingWrap_ = s.pendingWrap;
-    lineDrawing_ = s.lineDrawing;
+    shiftOut_ = s.shiftOut;
+    lineSet_ = s.lineSet;
     originMode_ = s.originMode;
     touch();
 }
@@ -457,7 +555,9 @@ void Screen::reset() {
     cx_ = cy_ = 0;
     top_ = 0;
     bottom_ = rows_ - 1;
-    pendingWrap_ = insert_ = originMode_ = lineDrawing_ = appCursor_ = bracketedPaste_ = mouseSgr_ = focusEvents_ = false;
+    lineSet_ = {};
+    cursorStyle_ = 0;
+    pendingWrap_ = insert_ = originMode_ = shiftOut_ = appCursor_ = bracketedPaste_ = mouseSgr_ = focusEvents_ = false;
     mouseMode_ = 0;
     autowrap_ = cursorVisible_ = true;
     touch();
@@ -471,7 +571,7 @@ int Screen::param(std::size_t i, int fallback) const {
 
 void Screen::escape(char final) {
     if (!intermediates_.empty()) {
-        if (intermediates_ == "(") { lineDrawing_ = final == '0'; }  // G0 character set
+        if (intermediates_ == "(" || intermediates_ == ")") { lineSet_[intermediates_ == ")" ? 1 : 0] = final == '0'; }  // designate G0 / G1
         else if (intermediates_ == "#" && final == '8') {  // DECALN: screen of E's (alignment test)
             for (auto& r : screen()) { for (auto& c : r.cells) { c = Cell{U'E', 1, {}}; } }
             touch();
@@ -497,7 +597,14 @@ void Screen::csi(char final) {
     const bool priv = !params_.empty() && (params_[0] == '?' || params_[0] == '>' || params_[0] == '<' || params_[0] == '=');
     const char lead = priv ? params_[0] : '\0';
     if (priv) { params_.erase(0, 1); }
-    if (!intermediates_.empty()) { return; }  // DECSCUSR (cursor style) and the like: ignored
+    if (!intermediates_.empty()) {
+        if (intermediates_ == " " && final == 'q' && lead == '\0') {  // DECSCUSR
+            split_params(params_, args_);
+            cursorStyle_ = std::clamp(param(0, 0), 0, 6);
+            touch();
+        }
+        return;
+    }
     split_params(params_, args_);
     switch (final) {
     case 'A': move_to(cx_, cy_ - param(0, 1) - (originMode_ ? top_ : 0)); break;
@@ -694,61 +801,63 @@ void Screen::osc() {
 
 // ---- size -------------------------------------------------------------------------------------
 
-void Screen::resize(int cols, int rows) {
-    cols = std::max(cols, 1);
-    rows = std::max(rows, 1);
-    if (cols == cols_ && rows == rows_) { return; }
-    const auto blank = [cols] {
-        Row r;
-        r.cells.assign(static_cast<std::size_t>(cols), Cell{});
-        return r;
-    };
-    const auto fit_width = [&](Row& r) {
-        r.cells.resize(static_cast<std::size_t>(cols), Cell{});
-        if (r.cells.back().width == 2) { r.cells.back() = Cell{}; }
-    };
-    for (auto& r : rows_v_) { fit_width(r); }
-    for (auto& r : altRows_) { fit_width(r); }
-    for (auto& r : scrollback_) {
-        if (static_cast<int>(r.cells.size()) > cols) { r.cells.resize(static_cast<std::size_t>(cols)); }
-    }
-    cols_ = cols;
-    // Fewer rows: lines above the cursor go away (into the scrollback on the main screen) so the
-    // cursor line stays visible; otherwise rows go from the bottom. More rows: the main screen
-    // takes lines back from the scrollback, the alternate screen gets blank rows.
-    const auto shrink = [&](std::vector<Row>& v, bool active, bool keep) {
-        while (static_cast<int>(v.size()) > rows) {
-            if (active && cy_ >= rows) {
-                if (keep) { scrollback_.push_back(std::move(v.front())); }
-                v.erase(v.begin());
-                --cy_;
-            } else {
-                v.pop_back();
-            }
-        }
-    };
-    shrink(rows_v_, !alt_, true);
-    shrink(altRows_, alt_, false);
-    while (static_cast<int>(rows_v_.size()) < rows) {
-        if (!alt_ && !scrollback_.empty()) {
-            Row back = std::move(scrollback_.back());
-            scrollback_.pop_back();
-            back.cells.resize(static_cast<std::size_t>(cols), Cell{});
-            rows_v_.insert(rows_v_.begin(), std::move(back));
-            ++cy_;
-        } else {
-            rows_v_.push_back(blank());
+// The main screen and its scrollback are reflowed (soft-wrapped lines are joined and cut again), keeping the
+// cursor on the same character. Rows leave the top into the scrollback, or come back from it.
+void Screen::reflow_main(int cols, int rows) {
+    int& curX = alt_ ? saved_.x : cx_;  // while the alternate screen is up, the main cursor is the saved one
+    int& curY = alt_ ? saved_.y : cy_;
+    const std::size_t above = scrollback_.size();
+    std::vector<Row> src;
+    src.reserve(above + rows_v_.size());
+    for (auto& r : scrollback_) { src.push_back(std::move(r)); }
+    for (auto& r : rows_v_) { src.push_back(std::move(r)); }
+    scrollback_.clear();
+    auto re = reflow(src, above + static_cast<std::size_t>(std::clamp(curY, 0, rows_ - 1)), std::clamp(curX, 0, cols_ - 1), cols);
+    auto& all = re.rows;
+    std::size_t last = re.cursorRow;  // the last row with something in it (or the cursor's)
+    for (std::size_t i = all.size(); i-- > last + 1;) {
+        if (!is_blank(all[i])) {
+            last = i;
+            break;
         }
     }
-    while (static_cast<int>(altRows_.size()) < rows) { altRows_.push_back(blank()); }
+    const auto height = static_cast<std::size_t>(rows);
+    const std::size_t start = std::min(last + 1 > height ? last + 1 - height : 0, re.cursorRow);
+    rows_v_.clear();
+    for (std::size_t i = 0; i < height; ++i) { rows_v_.push_back(start + i < all.size() ? std::move(all[start + i]) : blank_row_of(cols)); }
+    for (std::size_t i = 0; i < start && i < all.size(); ++i) { scrollback_.push_back(std::move(all[i])); }
     while (scrollback_.size() > limit_) {
         scrollback_.pop_front();
         ++dropped_;
     }
+    curX = std::min(re.cursorCol, cols - 1);
+    curY = static_cast<int>(re.cursorRow - start);
+}
+
+void Screen::resize(int cols, int rows) {
+    cols = std::max(cols, 1);
+    rows = std::max(rows, 1);
+    if (cols == cols_ && rows == rows_) { return; }
+    // The alternate screen (a full-screen program redraws it) is only cut or padded.
+    for (auto& r : altRows_) {
+        r.cells.resize(static_cast<std::size_t>(cols), Cell{});
+        if (r.cells.back().width == 2) { r.cells.back() = Cell{}; }
+    }
+    while (static_cast<int>(altRows_.size()) > rows) {
+        if (alt_ && cy_ >= rows) {
+            altRows_.erase(altRows_.begin());
+            --cy_;
+        } else {
+            altRows_.pop_back();
+        }
+    }
+    while (static_cast<int>(altRows_.size()) < rows) { altRows_.push_back(blank_row_of(cols)); }
+    reflow_main(cols, rows);
+    cols_ = cols;
     rows_ = rows;
     top_ = 0;
     bottom_ = rows_ - 1;
-    cx_ = std::min(cx_, cols_ - 1);
+    cx_ = std::clamp(cx_, 0, cols_ - 1);
     cy_ = std::clamp(cy_, 0, rows_ - 1);
     saved_.x = std::min(saved_.x, cols_ - 1);
     saved_.y = std::min(saved_.y, rows_ - 1);
@@ -773,7 +882,12 @@ std::string Screen::text(std::uint64_t a, int ca, std::uint64_t b, int cb) const
         std::string part;
         for (int x = std::max(from, 0); x <= to && x < static_cast<int>(row.cells.size()); ++x) {
             const auto& c = row.cells[static_cast<std::size_t>(x)];
-            if (c.width != 0) { append_utf8(part, c.ch); }
+            if (c.width == 0) { continue; }
+            if (const auto marks = cluster(c.ch); !marks.empty()) {
+                for (const char32_t m : marks) { append_utf8(part, m); }
+            } else {
+                append_utf8(part, c.ch);
+            }
         }
         if (!(row.wrapped && n != b)) {
             while (!part.empty() && part.back() == ' ') { part.pop_back(); }

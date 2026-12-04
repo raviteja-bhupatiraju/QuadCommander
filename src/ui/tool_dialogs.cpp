@@ -581,10 +581,14 @@ void PreviewPanel::show(const fs::path& file) {
     info_->SetLabel(wx_from_utf8(qc::to_utf8(file.filename())));
     ctx_.pool->submit([=, this] {
         if (token != token_) { return; }  // the selection moved on while this waited in the queue
+        std::error_code ec;
+        const bool regular = fs::is_regular_file(file, ec);  // opening a FIFO or device would block this pool thread
+        constexpr std::uintmax_t kMaxImage = 64u << 20;
         const auto ext = std::string(extension_of(qc::to_utf8(file.filename())));
-        const bool image = ext == "png" || ext == "jpg" || ext == "jpeg" || ext == "gif" || ext == "bmp";
+        const bool isImage = regular && (ext == "png" || ext == "jpg" || ext == "jpeg" || ext == "gif" || ext == "bmp") &&
+                             fs::file_size(file, ec) <= kMaxImage;
         std::string bytes;
-        if (!image) {
+        if (regular && !isImage) {
             constexpr std::size_t kCap = 64 * 1024;  // text preview is size-capped
             bytes.assign(kCap, '\0');
             std::ifstream in(file, std::ios::binary);
@@ -592,12 +596,14 @@ void PreviewPanel::show(const fs::path& file) {
             bytes.resize(static_cast<std::size_t>(in.gcount()));
         }
         RawImage raw;
-        if (image) {
+        if (isImage) {
             wxLogNull quiet;
             wxImage loaded;
             if (loaded.LoadFile(wx_from_utf8(qc::to_utf8(file)))) { raw = RawImage::from(loaded); }  // as plain bytes: wxImage is not thread-safe
         }
-        const auto decoded = image ? DecodedText{} : decode_text(bytes);
+        DecodedText decoded;
+        if (!regular) { decoded.utf8 = "(not a regular file)"; }
+        else if (!isImage) { decoded = decode_text(bytes); }
         post([=, this, raw = std::make_shared<RawImage>(std::move(raw))] {
             if (weak.expired() || token != token_) { return; }
             if (raw->ok()) {

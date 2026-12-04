@@ -65,7 +65,9 @@ bool clipboard_set_files(const std::vector<fs::path>& paths, ClipOp op) {
     composite->Add(eff);
 #endif
     (void)op;
-    return wxTheClipboard->SetData(composite);
+    const bool ok = wxTheClipboard->SetData(composite);
+    wxTheClipboard->Flush();  // keep the content after exit (GTK)
+    return ok;
 }
 
 std::optional<ClipboardFiles> clipboard_get_files() {
@@ -111,7 +113,9 @@ bool clipboard_set_text(const wxString& text) {
     if (!lock) {
         return false;
     }
-    return wxTheClipboard->SetData(new wxTextDataObject(text));
+    const bool ok = wxTheClipboard->SetData(new wxTextDataObject(text));
+    wxTheClipboard->Flush();
+    return ok;
 }
 
 }  // namespace qc::ui

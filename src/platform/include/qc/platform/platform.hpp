@@ -73,6 +73,9 @@ struct PlatformInfo {
 using CopyProgress = std::function<void(std::uint64_t bytes)>;
 struct CopyOptions {
     bool overwrite = false;  // false: fail with file_exists when the destination exists
+    // The caller already writes under a temporary name and publishes by rename: write `dst` in place
+    // instead of staging a second temporary (a failed copy may leave a partial `dst`, which the caller discards).
+    bool staged = false;
 };
 
 class IPlatform {

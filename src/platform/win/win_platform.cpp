@@ -5,6 +5,11 @@
 #include <shlobj.h>
 
 #include <algorithm>
+#include <atomic>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -74,6 +79,11 @@ std::error_code shell_execute(const wchar_t* verb, const std::wstring& file, con
     info.nShow = SW_SHOWNORMAL;
     return ShellExecuteExW(&info) ? std::error_code{} : last_error();
 }
+
+#ifndef COPY_FILE_NO_BUFFERING  // older SDK headers hide it behind _WIN32_WINNT
+#define COPY_FILE_NO_BUFFERING 0x1000
+#endif
+constexpr std::uint64_t kNoBufferingMin = 256ull << 20;  // files at least this large copy unbuffered
 
 struct CopyContext {
     const CopyProgress* progress;
@@ -227,22 +237,41 @@ private:
 
 std::error_code fast_copy_file(const fs::path& src, const fs::path& dst, const CopyProgress& progress,
                                const CancelToken& cancel, const CopyOptions& options) {
+    static std::atomic<unsigned> counter{0};
     if (cancel.cancelled()) return std::make_error_code(std::errc::operation_canceled);
+    std::error_code size_ec;
+    const auto size = static_cast<std::uint64_t>(fs::file_size(src, size_ec));
+    std::error_code exists_ec;
+    if (!options.overwrite && fs::exists(fs::symlink_status(dst, exists_ec))) return std::make_error_code(std::errc::file_exists);
+    // A staged caller already copies under a temporary name; otherwise stage here so `dst` is never half-written.
+    const fs::path target =
+        options.staged ? dst
+                       : dst.parent_path() / (".qcpart-" + std::to_string(GetCurrentProcessId()) + "-" +
+                                              std::to_string(counter.fetch_add(1)) + ".tmp");
+    // Huge files would evict the whole page cache; bypass it. (Unbuffered copies need no alignment from the caller.)
+    DWORD flags = COPY_FILE_ALLOW_DECRYPTED_DESTINATION;
+    if (!size_ec && size >= kNoBufferingMin) flags |= COPY_FILE_NO_BUFFERING;
     CopyContext ctx{&progress, &cancel};
     BOOL cancel_flag = FALSE;
-    const DWORD flags = COPY_FILE_ALLOW_DECRYPTED_DESTINATION | (options.overwrite ? 0 : COPY_FILE_FAIL_IF_EXISTS);
-    if (CopyFileExW(win::win_path(src).c_str(), win::win_path(dst).c_str(), copy_routine, &ctx, &cancel_flag, flags)) {
-        // The progress routine is not guaranteed to report the final chunk (empty files, other
-        // implementations such as Wine): make the reported total match the real size, because the copy
-        // engine verifies the result against what was reported.
-        std::error_code ec;
-        const auto size = static_cast<std::uint64_t>(fs::file_size(src, ec));
-        if (!ec && *ctx.progress && size > ctx.reported) (*ctx.progress)(size - ctx.reported);
-        return {};
+    if (!CopyFileExW(win::win_path(src).c_str(), win::win_path(target).c_str(), copy_routine, &ctx, &cancel_flag, flags)) {
+        const DWORD err = GetLastError();
+        if (std::getenv("QC_OPS_TRACE")) { std::fprintf(stderr, "copy: CopyFileExW failed with Win32 error %lu\n", err); std::fflush(stderr); }
+        // CANCEL makes CopyFileEx delete the partial destination itself; other failures may leave one.
+        if (!options.staged && err != ERROR_REQUEST_ABORTED) DeleteFileW(win::win_path(target).c_str());
+        return err == ERROR_REQUEST_ABORTED ? std::make_error_code(std::errc::operation_canceled) : last_error(err);
     }
-    const DWORD err = GetLastError();
-    if (std::getenv("QC_OPS_TRACE")) { std::fprintf(stderr, "copy: CopyFileExW failed with Win32 error %lu\n", err); std::fflush(stderr); }
-    return err == ERROR_REQUEST_ABORTED ? std::make_error_code(std::errc::operation_canceled) : last_error(err);
+    // The progress routine is not guaranteed to report the final chunk (empty files, other
+    // implementations such as Wine): make the reported total match the real size, because the copy
+    // engine verifies the result against what was reported.
+    if (!size_ec && *ctx.progress && size > ctx.reported) (*ctx.progress)(size - ctx.reported);
+    if (options.staged) return {};
+    // Without MOVEFILE_REPLACE_EXISTING the move fails if `dst` appeared meanwhile, which closes the check-then-rename race.
+    if (!MoveFileExW(win::win_path(target).c_str(), win::win_path(dst).c_str(), options.overwrite ? MOVEFILE_REPLACE_EXISTING : 0)) {
+        const auto ec = last_error();
+        DeleteFileW(win::win_path(target).c_str());
+        return ec;
+    }
+    return {};
 }
 
 std::expected<FileAttributes, std::error_code> host_file_attributes(const fs::path& p) {

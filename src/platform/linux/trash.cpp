@@ -7,8 +7,10 @@
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
+#include <cstdint>
 #include <ctime>
 #include <expected>
+#include <filesystem>
 
 #include "qc/path_util.hpp"
 
@@ -124,9 +126,28 @@ void remove_info(const TrashDir& dir, const std::string& name) {
     fs::remove(dir.info / (name + ".trashinfo"), ignored);
 }
 
-// rename() cannot cross devices; copy then delete. Used only for the home trash fallback.
+// Bytes of regular files below `p` (links are not followed).
+std::uintmax_t tree_bytes(const fs::path& p, std::error_code& ec) {
+    const auto st = fs::symlink_status(p, ec);
+    if (ec || fs::is_symlink(st)) return 0;
+    if (!fs::is_directory(st)) return fs::file_size(p, ec);
+    std::uintmax_t total = 0;
+    for (fs::recursive_directory_iterator it(p, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end;
+         it.increment(ec)) {
+        if (fs::is_regular_file(it->symlink_status(ec))) total += it->file_size(ec);
+    }
+    return total;
+}
+
+// rename() cannot cross devices; copy then delete. Used only for the home trash fallback, so it first
+// checks that the copy fits: a full disk must not be the price of deleting a large item.
 std::error_code move_across_devices(const fs::path& from, const fs::path& to) {
     std::error_code ec;
+    const auto needed = tree_bytes(from, ec);
+    if (ec) return ec;
+    const auto space = fs::space(to.parent_path(), ec);
+    if (ec) return ec;
+    if (space.available < needed) return std::make_error_code(std::errc::no_space_on_device);
     fs::copy(from, to, fs::copy_options::recursive | fs::copy_options::copy_symlinks, ec);
     if (ec) {
         std::error_code ignored;
@@ -205,9 +226,10 @@ std::optional<TrashInfo> parse_trashinfo(std::string_view text) {
 
 std::error_code trash_item(const TrashRoots& roots, const fs::path& given) {
     std::error_code ec;
-    const fs::path item = fs::absolute(given, ec).lexically_normal();
+    fs::path item = fs::absolute(given, ec).lexically_normal();
     if (ec) return ec;
-    if (!item.has_filename()) return std::make_error_code(std::errc::invalid_argument);  // "/" or trailing slash
+    if (!item.has_filename()) item = item.parent_path();  // "dir/" names the folder itself
+    if (!item.has_filename()) return std::make_error_code(std::errc::invalid_argument);  // "/"
     const dev_t item_dev = device_of(item, ec);  // lstat: a symlink is trashed itself
     if (ec) return ec;
 

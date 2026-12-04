@@ -222,9 +222,8 @@ bool QcApp::OnInit() {
     if (!ctx_->cli.newInstance) {
         instance_.listen([this](const std::vector<std::string>& paths) {
             CallAfter([this, paths] {
-                if (!frame_) { return; }
-                if (frame_->IsIconized()) { frame_->Iconize(false); }
-                frame_->Raise();
+                if (!frame_ || !GetTopWindow()) { return; }  // window already closed
+                bring_to_front(*frame_);
                 frame_->open_paths(paths);
             });
         });
@@ -244,6 +243,7 @@ int QcApp::OnRun() {
 }
 
 int QcApp::OnExit() {
+    instance_.stop();
     // The frame may still be queued for deletion (it is on Windows); destroy it while the queue,
     // pools and settings it points into are still alive.
     DeletePendingObjects();

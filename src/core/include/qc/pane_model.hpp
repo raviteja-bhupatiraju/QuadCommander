@@ -123,6 +123,7 @@ private:
     void handle_load_error(std::error_code ec);
     void apply_folder_sizes(std::uint64_t gen, std::vector<std::pair<std::string, std::int64_t>>&& sizes,
                             bool finished);
+    void stamp_measured_sizes();
     void stamp_sizes(DirListing& l) const;
 
     Deps d_;
@@ -142,7 +143,7 @@ private:
     };
     using NameSet = std::unordered_set<std::string, NameHash, std::equal_to<>>;
     NameSet selected_;
-    mutable std::uint64_t shownBytesGen_ = ~std::uint64_t{0};  // the view generation shown_bytes() was computed for
+    mutable bool shownBytesValid_ = false;  // cleared whenever view_ or the rows it shows change
     mutable std::int64_t shownBytesCache_ = 0;
     std::string focus_;
     std::uint64_t gen_ = 0;      // listing generation

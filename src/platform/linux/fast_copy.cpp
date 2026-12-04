@@ -158,8 +158,9 @@ std::error_code fast_copy_file(const fs::path& src, const fs::path& dst, const C
         if (lstat(dst.c_str(), &existing) == 0) return std::make_error_code(std::errc::file_exists);
     }
     // The temporary lives next to the destination so the final rename stays on one file system.
-    TempFile tmp(dst.parent_path() / temp_name());
-    Fd out(open(tmp.path().c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600));
+    // A staged caller already provides one: write the destination itself.
+    TempFile tmp(options.staged ? dst : dst.parent_path() / temp_name());
+    Fd out(open(tmp.path().c_str(), O_WRONLY | O_CREAT | (options.staged ? O_TRUNC : O_EXCL) | O_CLOEXEC, 0600));
     if (!out) return errno_code();
 
     if (const auto ec = copy_contents(in.get(), out.get(), progress, cancel)) return ec;
@@ -168,7 +169,9 @@ std::error_code fast_copy_file(const fs::path& src, const fs::path& dst, const C
     const timespec times[2] = {st.st_atim, st.st_mtim};
     futimens(out.get(), times);
     if (out.close_now() != 0) return errno_code();  // delayed write errors (NFS, quota) show up here
-    if (const auto ec = publish(tmp.path(), dst, options.overwrite)) return ec;
+    if (!options.staged) {
+        if (const auto ec = publish(tmp.path(), dst, options.overwrite)) return ec;
+    }
     tmp.commit();
     return {};
 }

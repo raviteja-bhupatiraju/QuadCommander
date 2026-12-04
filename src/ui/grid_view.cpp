@@ -102,7 +102,7 @@ GridView::GridView(wxWindow* parent, std::shared_ptr<PaneModel> model, ViewConte
         GridView& v_;
     };
     SetDropTarget(new Drop(*this));
-    relayout();
+    on_rows_reset();  // start from the model's current rows and focus
 }
 
 GridView::~GridView() { model_->remove_observer(this); }
@@ -309,8 +309,11 @@ void GridView::paint() {
         const wxString name = wx_from_utf8(model_->name(row));
         if (mode_ == ViewMode::List) {
             const int sz = ctx_.icons->size_px();
-            const int idx = model_->entry(row).is_dir() ? IconCache::Folder
-                            : ctx_.icons->index_for_ext(model_->ext(row));
+            const Entry& entry = model_->entry(row);
+            const int idx = entry.is_dir()                  ? IconCache::Folder
+                            : entry.flags & kSymlink        ? IconCache::Link
+                            : entry.flags & kExecutable     ? IconCache::Executable
+                                                            : ctx_.icons->index_for_ext(model_->ext(row));
             ctx_.icons->list()->Draw(idx, dc, r.x + 4, r.y + (r.height - sz) / 2, wxIMAGELIST_DRAW_TRANSPARENT);
             dc.SetClippingRegion(r.x + sz + 8, r.y, r.width - sz - 10, r.height);
             dc.DrawText(name, r.x + sz + 8, r.y + (r.height - dc.GetCharHeight()) / 2);

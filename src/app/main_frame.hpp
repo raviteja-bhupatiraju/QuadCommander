@@ -8,6 +8,7 @@
 #include <wx/timer.h>
 
 #include <atomic>
+#include <chrono>
 #include <map>
 #include <mutex>
 #include <exception>
@@ -201,7 +202,7 @@ private:
     // setup the first time).
     struct PaneView;
     void show_current_workspace(PaneView outgoing);
-    void preload_workspace_views();                   // builds the hidden pane sets after startup
+    void preload_workspace_views(std::size_t from);   // builds the hidden pane sets after startup, one per timer step
     bool confirm_workspace_changes(std::size_t i);    // save / discard / cancel (false) for one workspace
     void restore_workspaces();
     void save_workspaces();
@@ -296,6 +297,7 @@ private:
     std::unique_ptr<wxFileSystemWatcher> watcher_;
     std::set<std::filesystem::path> watched_;
     std::set<std::filesystem::path> dirty_;
+    std::chrono::steady_clock::time_point dirtySince_;  // first unflushed change: caps the debounce
     bool watchOk_ = true;
     wxTimer dirtyTimer_, autosaveTimer_, volumeTimer_, typesTimer_;  // typesTimer_: repaint once after file-type names arrive
 

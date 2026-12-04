@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <exception>
+#include <string_view>
 
 #include "qc/log.hpp"
 
@@ -132,6 +133,8 @@ std::string ShortcutMap::from_key_event(const wxKeyEvent& e) {
             key = std::string(1, static_cast<char>(code));
         } else if (code >= 'a' && code <= 'z') {
             key = std::string(1, static_cast<char>(code - 'a' + 'A'));
+        } else if (code > 0 && code < 128 && std::string_view("=-,./;'[]\\`").find(static_cast<char>(code)) != std::string_view::npos) {
+            key = std::string(1, static_cast<char>(code));  // punctuation is its own name, as wx accelerator strings spell it
         } else {
             return {};
         }

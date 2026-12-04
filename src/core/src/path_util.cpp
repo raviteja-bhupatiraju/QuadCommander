@@ -2,6 +2,8 @@
 
 #include <cctype>
 
+#include "qc/natural.hpp"
+
 namespace qc {
 namespace fs = std::filesystem;
 
@@ -87,7 +89,7 @@ std::string expand_user_path(std::string_view text, const std::string& home, con
     return out;
 }
 
-bool is_same_or_descendant(const fs::path& parent, const fs::path& child) {
+bool is_same_or_descendant(const fs::path& parent, const fs::path& child, bool caseSensitive) {
     const auto p = parent.lexically_normal();
     const auto c = child.lexically_normal();
     auto ci = c.begin();
@@ -95,7 +97,7 @@ bool is_same_or_descendant(const fs::path& parent, const fs::path& child) {
         if (part.empty()) {
             continue;  // trailing separator yields an empty last component
         }
-        if (ci == c.end() || part != *ci) {
+        if (ci == c.end() || (part != *ci && (caseSensitive || !equal_folded(to_utf8(part), to_utf8(*ci))))) {
             return false;
         }
         ++ci;

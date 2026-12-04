@@ -30,6 +30,16 @@ ProgressPanel::ProgressPanel(wxWindow* parent, OperationQueue& queue)
     Hide();
 }
 
+// The row stays in rows_ (the queue still lists its job) but its widgets go; deleted after the
+// current event, since this may run inside one of the row's own button handlers.
+void ProgressPanel::retire(Row& r) {
+    r.dismissed = true;
+    r.panel->Hide();
+    Layout();
+    CallAfter([panel = r.panel] { panel->Destroy(); });
+    r.panel = nullptr;
+}
+
 ProgressPanel::Row& ProgressPanel::row_for(const JobInfo& j) {
     if (const auto it = rows_.find(j.id); it != rows_.end()) {
         return it->second;
@@ -72,8 +82,7 @@ ProgressPanel::Row& ProgressPanel::row_for(const JobInfo& j) {
     r.errors->Bind(wxEVT_BUTTON, [this, id](wxCommandEvent&) { if (onShowErrors) { onShowErrors(id); } });
     r.dismiss->Bind(wxEVT_BUTTON, [this, id](wxCommandEvent&) {  // a finished job that had errors stays until the user says so
         if (const auto it = rows_.find(id); it != rows_.end()) {
-            it->second.dismissed = true;
-            it->second.panel->Hide();
+            retire(it->second);
         }
         refresh();
     });
@@ -100,8 +109,7 @@ void ProgressPanel::refresh() {
         }
         const bool hasErrors = finished && j.progress.failed > 0;
         if (finished && !hasErrors && now - r.finishedAt > 3000) {
-            r.dismissed = true;
-            r.panel->Hide();
+            retire(r);
             continue;
         }
         any = true;

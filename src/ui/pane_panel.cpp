@@ -1024,7 +1024,6 @@ void PanePanel::set_view_mode(ViewMode m) {
         page->grid->set_mode(m);
     }
     page->Layout();
-    page->model->refresh();
     host_.pane_changed();
 }
 

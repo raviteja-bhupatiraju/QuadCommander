@@ -193,7 +193,7 @@ FileListView::FileListView(wxWindow* parent, std::shared_ptr<PaneModel> model, V
         }
     });
     SetDropTarget(new ListDropTarget(*this));  // wx takes ownership
-    SetItemCount(0);
+    on_rows_reset();  // show the model's current rows, selection and focus: no re-list needed
 }
 
 FileListView::~FileListView() { model_->remove_observer(this); }
@@ -329,6 +329,7 @@ void FileListView::on_rows_reset() {
     shownPath_ = model_->path();
     update_sort_indicator();  // the sort can change without a header click (new folder, default order)
     cache_.clear();
+    const long prevFocus = GetFocusedItem();  // before the count changes
     Freeze();  // one repaint for the whole reset
     SetItemCount(static_cast<long>(model_->row_count()));
     sync_ctrl_from_model(true);
@@ -337,8 +338,10 @@ void FileListView::on_rows_reset() {
         const auto focusRow = want.empty() ? std::nullopt : model_->row_of(want);
         if (focusRow) {
             Focus(static_cast<long>(*focusRow));
-        } else if (!sameFolder || GetFocusedItem() < 0) {  // a new folder starts at its first row, not at the old row number
+        } else if (!sameFolder || prevFocus < 0) {  // a new folder starts at its first row, not at the old row number
             Focus(0);
+        } else {  // the focused name is gone: stay near the old position
+            Focus(std::min<long>(prevFocus, static_cast<long>(model_->row_count()) - 1));
         }
         // Scroll position survives re-sorts: ensure the bottom first, then the old top row,
         // which leaves that row at the top of the viewport.

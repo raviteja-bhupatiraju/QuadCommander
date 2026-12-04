@@ -6,6 +6,7 @@
 #include <string>
 #include <string_view>
 
+#include "qc/listing.hpp"
 #include "qc/path_util.hpp"
 
 #ifdef _WIN32
@@ -72,6 +73,27 @@ struct WinInfo {
 bool is_link(DWORD attrs, DWORD reparseTag) {
     return (attrs & FILE_ATTRIBUTE_REPARSE_POINT) &&
            (reparseTag == IO_REPARSE_TAG_SYMLINK || reparseTag == IO_REPARSE_TAG_MOUNT_POINT);
+}
+
+// `p` made safe to hand to the Win32 API: a bare drive ("C:" is the drive's current folder) gets its
+// root backslash, and an absolute path near MAX_PATH takes the extended-length prefix (\\?\ or \\?\UNC\).
+fs::path win_path(const fs::path& p) {
+    std::wstring s = p.native();
+    if (!s.empty() && s.back() == L':') {
+        s += L'\\';
+    }
+    const fs::path q(s);
+    constexpr std::size_t kNearMaxPath = 240;
+    if (s.size() < kNearMaxPath || s.starts_with(L"\\\\?\\") || !q.is_absolute()) {
+        return q;
+    }
+    auto n = q.lexically_normal().make_preferred().native();  // the prefix turns off Win32's own normalisation
+    if (n.starts_with(L"\\\\")) {
+        n.replace(0, 2, L"\\\\?\\UNC\\");
+    } else {
+        n.insert(0, L"\\\\?\\");
+    }
+    return n;
 }
 
 // Attributes, size and times of a link's final target; nullopt if the target is missing.
@@ -199,8 +221,9 @@ Described describe(const RawStat& own, int dirFd, const char* name, bool hidden)
 
 #ifdef _WIN32
 
-std::error_code list_native(const fs::path& dir, StringInterner& interner, const BatchSink& sink,
+std::error_code list_native(const fs::path& requested, StringInterner& interner, const BatchSink& sink,
                             const CancelToken& cancel, std::size_t batchSize, std::size_t firstBatch) {
+    const fs::path dir = win_path(requested);
     WIN32_FIND_DATAW fd{};
     const HANDLE h = ::FindFirstFileExW((dir / L"*").c_str(), FindExInfoBasic, &fd, FindExSearchNameMatch, nullptr,
                                         FIND_FIRST_EX_LARGE_FETCH);
@@ -233,12 +256,14 @@ std::error_code list_native(const fs::path& dir, StringInterner& interner, const
         }
         out.add(name, e);
     } while (::FindNextFileW(h, &fd));
+    const DWORD err = ::GetLastError();
     ::FindClose(h);
     out.flush();
-    return {};  // an error mid-iteration still delivers what was read
+    return err == ERROR_NO_MORE_FILES ? std::error_code{} : partial_listing_error(static_cast<int>(err));
 }
 
-std::expected<FileStat, std::error_code> stat_native(const fs::path& p) {
+std::expected<FileStat, std::error_code> stat_native(const fs::path& requested) {
+    const fs::path p = win_path(requested);
     WIN32_FILE_ATTRIBUTE_DATA ad{};
     if (!::GetFileAttributesExW(p.c_str(), GetFileExInfoStandard, &ad)) {
         return std::unexpected(last_error());
@@ -275,6 +300,7 @@ std::error_code list_native(const fs::path& dir, StringInterner& interner, const
     }
     const int dfd = ::dirfd(d);
     BatchWriter out(sink, batchSize, firstBatch);
+    int readError = 0;
     while (true) {
         if (cancel.cancelled()) {
             break;
@@ -282,7 +308,8 @@ std::error_code list_native(const fs::path& dir, StringInterner& interner, const
         errno = 0;
         const dirent* de = ::readdir(d);
         if (!de) {
-            break;  // end, or a read error: deliver what was read
+            readError = errno;  // 0 at the end of the directory
+            break;
         }
         const char* n = de->d_name;
         if (n[0] == '.' && (n[1] == '\0' || (n[1] == '.' && n[2] == '\0'))) {
@@ -311,7 +338,7 @@ std::error_code list_native(const fs::path& dir, StringInterner& interner, const
     }
     ::closedir(d);
     out.flush();
-    return {};
+    return readError ? partial_listing_error(readError) : std::error_code{};
 }
 
 std::expected<FileStat, std::error_code> stat_native(const fs::path& p) {

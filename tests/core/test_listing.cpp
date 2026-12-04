@@ -5,6 +5,7 @@
 #include <future>
 
 #include "qc/listing.hpp"
+#include "qc/log.hpp"
 #include "qc/path_util.hpp"
 #include "qc/view.hpp"
 
@@ -257,4 +258,22 @@ TEST_CASE("thread pool runs tasks, survives throwing tasks, and drains on idle")
     pool.submit([&] { ++n; });
     pool.wait_idle();
     CHECK(n == 101);
+}
+
+TEST_CASE("a log sink that logs does not deadlock") {
+    int calls = 0;
+    qc::set_log_sink([&](qc::LogLevel, std::string_view) {
+        ++calls;
+        qc::log(qc::LogLevel::Warn, "from the sink");  // dropped, not re-entered
+    });
+    qc::log(qc::LogLevel::Info, "hello");
+    qc::set_log_sink({});
+    CHECK(calls == 1);
+}
+
+TEST_CASE("a read error after some rows is a distinct, recognisable code") {
+    const auto ec = qc::partial_listing_error(5);
+    CHECK(qc::is_partial_listing(ec));
+    CHECK_FALSE(qc::is_partial_listing(std::make_error_code(std::errc::io_error)));
+    CHECK_FALSE(qc::is_partial_listing({}));
 }

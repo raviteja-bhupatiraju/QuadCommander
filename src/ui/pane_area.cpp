@@ -19,7 +19,7 @@ public:
     RatioSplitter(wxWindow* parent, bool vertical, double ratio)
         : FlatSplitter(parent),
           vertical_(vertical), ratio_(ratio) {
-        SetMinimumPaneSize(60);
+        SetMinimumPaneSize(FromDIP(60));
         // Gravity = the ratio: when the window is resized, wxWidgets' own layout already puts the
         // sash where the ratio wants it, so one layout pass per size event is enough. apply() only
         // corrects rounding, once things have settled.

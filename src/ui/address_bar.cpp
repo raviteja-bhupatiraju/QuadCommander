@@ -2,6 +2,7 @@
 #include "wx_all.hpp"
 
 #include <wx/button.h>
+#include <wx/choicdlg.h>
 #include <wx/menu.h>
 #include <wx/sizer.h>
 #include <wx/textcompleter.h>
@@ -199,15 +200,27 @@ void AddressBar::show_siblings(const fs::path& folder, wxWindow* anchor) {
             if (self.expired()) {
                 return;
             }
+            constexpr std::size_t kMenuMax = 60;
+            constexpr int kMore = 1 << 20;
             wxMenu menu;
-            const std::size_t cap = std::min<std::size_t>(names->size(), 60);
+            const std::size_t cap = std::min(names->size(), kMenuMax);
             for (std::size_t i = 0; i < cap; ++i) {
-                menu.Append(static_cast<int>(i) + 1, wx_from_utf8((*names)[i]));
+                wxString label = wx_from_utf8((*names)[i]);
+                label.Replace("&", "&&");  // a name is not a mnemonic
+                menu.Append(static_cast<int>(i) + 1, label);
             }
             if (names->empty()) {
                 menu.Append(wxID_ANY, _("(no subfolders)"))->Enable(false);
+            } else if (names->size() > cap) {
+                menu.AppendSeparator();
+                menu.Append(kMore, _("More..."));
             }
-            const int pick = anchor->GetPopupMenuSelectionFromUser(menu, 0, anchor->GetSize().y);
+            int pick = anchor->GetPopupMenuSelectionFromUser(menu, 0, anchor->GetSize().y);
+            if (pick == kMore) {  // the full list, in a searchable dialog
+                wxArrayString all;
+                for (const auto& n : *names) { all.Add(wx_from_utf8(n)); }
+                pick = wxGetSingleChoiceIndex(_("Subfolder:"), wx_from_utf8(qc::to_utf8(folder)), all, anchor) + 1;
+            }
             if (pick >= 1 && onNavigate) {
                 onNavigate(folder / qc::from_utf8((*names)[static_cast<std::size_t>(pick) - 1]));
             }

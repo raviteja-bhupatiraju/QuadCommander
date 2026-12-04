@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <cmath>
 #include <random>
+#include <ranges>
 #include <set>
 
 #include "qc/log.hpp"
@@ -54,7 +55,21 @@ Plan retry_plan(const Plan& original, const JobSummary& summary) {
     p.destDir = original.destDir;
     p.sources = original.sources;
     p.volumes = original.volumes;
+    p.createdDirs = summary.createdDirs;
+    p.redirects = summary.redirects;
     auto idx = summary.retryIndices;
+    const auto& steps = original.steps;
+    const auto encloses = [&](const Step& dir, const Step& s) {
+        return dir.kind == StepKind::FinishDir && s.kind != StepKind::FinishDir && dir.group == s.group &&
+               !s.dst.empty() && is_same_or_descendant(dir.dst, s.dst);
+    };
+    for (const auto i : summary.retryIndices | std::views::filter([&](std::size_t k) { return k < steps.size(); })) {
+        for (std::size_t j = 0; j < steps.size(); ++j) {
+            if (encloses(steps[j], steps[i])) {
+                idx.push_back(j);
+            }
+        }
+    }
     std::ranges::sort(idx);
     idx.erase(std::ranges::unique(idx).begin(), idx.end());
     for (const auto i : idx) {
@@ -111,6 +126,8 @@ class FileOpJob::Runner {
 public:
     explicit Runner(FileOpJob& job) : job_(job), fs_(*job.fs_), start_(Clock::now()), lastEmit_(start_), lastSample_(start_) {
         dirtyGroups_.assign(group_count(), false);
+        createdDirs_ = job.plan_.createdDirs;
+        redirects_ = job.plan_.redirects;
         tag_ = ++g_jobCounter;
     }
 
@@ -134,6 +151,8 @@ public:
         }
         summary_.elapsedSeconds = std::chrono::duration<double>(Clock::now() - start_).count();
         summary_.bytesDone = bytesMoved_;
+        summary_.createdDirs = createdDirs_;
+        summary_.redirects = redirects_;
         summary_.state = cancelled ? JobState::Cancelled
                          : summary_.failed > 0 ? JobState::CompletedWithErrors : JobState::Completed;
         set_state(summary_.state);
@@ -475,8 +494,9 @@ private:
             make_replaceable(dst, c.overwrite, *dstSt);
         }
         const auto ec = fs_.rename(s.src, dst);
-        if (ec == std::errc::cross_device_link) {
-            return failed(ec, "source and destination are on different volumes");
+        if (ec == std::errc::cross_device_link) {  // the planner trusts volume ids, which bind mounts share
+            const auto out = move_tree(s, s.src, dst, *srcSt);
+            return out.kind == Kind::Done ? record_done(s, dst, true) : out;
         }
         if (ec) {
             return failed(ec);
@@ -484,6 +504,52 @@ private:
         count_bytes(static_cast<std::uint64_t>(s.size));
         stepBytes_ = static_cast<std::uint64_t>(s.size);
         return record_done(s, dst, true);
+    }
+
+    // Move by copy, verify and delete when rename cannot cross volumes. A folder is created, filled
+    // child by child, stamped, and removed from the source only if everything in it moved.
+    Outcome move_tree(const Step& s, const fs::path& src, const fs::path& dst, const FileStat& st) {
+        if (st.is_symlink() || !st.is_dir()) {
+            Step t = s;
+            t.kind = st.is_symlink() ? StepKind::CopySymlink : StepKind::CopyFile;
+            t.src = src;
+            t.moveSource = true;
+            const auto out = transfer(t, st, dst, false, {});
+            if (out.kind != Kind::Done) {
+                return out;
+            }
+            const auto ec = remove_source(src);
+            return ec ? failed(ec, "copied, but the source could not be removed: " + ec.message()) : done();
+        }
+        if (const auto ec = fs_.make_dir(dst)) {
+            return failed(ec);
+        }
+        const auto children = fs_.list_children(src);
+        if (!children) {
+            return failed(children.error());
+        }
+        Outcome result;
+        for (const auto& child : *children) {
+            const auto cst = fs_.stat(child);
+            const auto out = cst ? move_tree(s, child, dst / child.filename(), *cst) : failed(cst.error());
+            if (out.kind == Kind::Cancelled) {
+                return out;
+            }
+            if (out.kind != Kind::Done && result.kind == Kind::Done) {
+                result = out;
+            }
+        }
+        if (result.kind != Kind::Done) {
+            return result;
+        }
+        if (st.mtime != 0) {
+            (void)fs_.set_times(dst, st.mtime);
+        }
+        if (st.mode != 0) {
+            (void)fs_.set_permissions(dst, st.mode);
+        }
+        const auto ec = remove_source(src);
+        return ec ? failed(ec, "copied, but the source folder could not be removed: " + ec.message()) : done();
     }
 
     // Windows cannot replace a read-only file; elsewhere this is a harmless no-op.
@@ -515,8 +581,19 @@ private:
             dst = c.dst;
             overwrite = c.overwrite;
         }
+        if (const auto out = transfer(s, *srcSt, dst, overwrite, dstSt); out.kind != Kind::Done) {
+            return out;
+        }
+        if (!s.moveSource) {
+            return record_done(s, dst, false, overwrite);
+        }
+        return finish_move(s, dst);
+    }
+
+    // Builds the item under a temporary name, verifies it and renames it onto `dst`.
+    Outcome transfer(const Step& s, const FileStat& srcSt, const fs::path& dst, bool overwrite, const FileStat& dstSt) {
         const auto tmp = temp_name(dst);
-        const auto out = s.kind == StepKind::CopySymlink ? build_link(s, tmp) : build_file(s, *srcSt, tmp);
+        const auto out = s.kind == StepKind::CopySymlink ? build_link(s, tmp) : build_file(s, srcSt, tmp);
         if (out.kind != Kind::Done) {
             discard(tmp);  // never leave a partial target behind
             return out;
@@ -526,10 +603,7 @@ private:
             discard(tmp);
             return failed(ec);
         }
-        if (!s.moveSource) {
-            return record_done(s, dst, false, overwrite);
-        }
-        return finish_move(s, dst);
+        return done();
     }
 
     // Removes a leftover temporary file; the permissions stamped on it may have made it read-only.
@@ -610,12 +684,16 @@ private:
         return done();
     }
 
-    Outcome finish_move(const Step& s, const fs::path& dst) {
-        auto ec = fs_.remove(s.src);
+    std::error_code remove_source(const fs::path& p) {
+        auto ec = fs_.remove(p);
         if (ec == std::errc::permission_denied && job_.options_.clearReadOnlyOnDelete) {
-            ec = retry_removal_writable(s.src);
+            ec = retry_removal_writable(p);
         }
-        if (ec) {
+        return ec;
+    }
+
+    Outcome finish_move(const Step& s, const fs::path& dst) {
+        if (const auto ec = remove_source(s.src)) {
             return failed(ec, "copied, but the source could not be removed: " + ec.message());
         }
         return record_done(s, dst, true);

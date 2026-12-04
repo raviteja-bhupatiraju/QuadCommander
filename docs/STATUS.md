@@ -62,7 +62,7 @@ Windows and macOS: **not compiled** unless stated; their sources are written but
 | Navigate | Open with: applications discovered from the system (Windows shell handlers, freedesktop entries), choose-application and custom command | done (Windows list verified for .txt/.png; Linux parsing unit-tested) |
 | Navigate | Integrated terminal (F4): drawn by the app over a pseudo terminal (ConPTY on Windows, a pty on Linux/macOS), inside the pane it was opened from, one set per folder tab; colours (16/256/true colour), Unicode incl. wide characters, scrollback, selection, copy/paste, Ctrl+wheel font size, full-screen programs (alternate screen); shells from Windows Terminal's profiles plus WSL distributions (Windows) or /etc/shells; folder tabs with terminals show a terminal icon; font from the setting / the profile / an installed Nerd Font, Powerline separators drawn by the app (checked on Linux with a Nerd Font installed); start-up timing in the log | screen and keys unit-tested; pty integration-tested on Linux; on Linux driven by hand with real keys (F4, typing, colours, Unicode, Ctrl+D, tab and pane switching, less) and self-tested; Windows (ConPTY) compiled with MinGW and MSVC, **not run here** (Wine has no ConPTY) |
 | Navigate | Export CSV/TXT/HTML, print | done / print untested |
-| Navigate | Preview panel (text, images) | done |
+| Navigate | Preview panel (text, images) | done; only regular files are read (FIFOs and devices show a note), text capped at 64 KB, images at 64 MB |
 | Navigate | Windows Explorer shell menu (P3) | not started |
 | App | Command line options | done |
 | App | Error handling, missing path -> nearest parent | done |

@@ -55,6 +55,7 @@ bool SingleInstance::acquire(const fs::path& lockDir, const std::vector<std::str
     // wxIPC on Windows needs a TCP port (reachable from the network), so paths are handed over
     // through an inbox file instead; the running instance polls it (see listen()).
     {
+        ::AllowSetForegroundWindow(ASFW_ANY);  // this process just got the user's input: let the running one take the focus
         const auto inbox = lockDir / "instance.inbox";
         const auto tmp = lockDir / ("instance.inbox." + std::to_string(::GetCurrentProcessId()));
         std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
@@ -78,6 +79,28 @@ bool SingleInstance::acquire(const fs::path& lockDir, const std::vector<std::str
 #endif
 }
 
+void SingleInstance::stop() {
+    poller_.reset();  // a wxTimer stops when destroyed
+    server_.reset();
+}
+
+void bring_to_front(wxTopLevelWindow& w) {
+#ifdef __WXMSW__
+    const HWND h = w.GetHWND();
+    if (::IsIconic(h)) { ::ShowWindow(h, SW_RESTORE); } else if (!w.IsShown()) { w.Show(); }
+    ::AllowSetForegroundWindow(::GetCurrentProcessId());
+    if (!::SetForegroundWindow(h)) {  // the foreground lock refused: a topmost flip still brings the window above the others
+        ::SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        ::SetWindowPos(h, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        ::SetForegroundWindow(h);
+    }
+#else
+    if (w.IsIconized()) { w.Iconize(false); }
+    w.Show();
+    w.Raise();
+#endif
+}
+
 void SingleInstance::listen(std::function<void(const std::vector<std::string>&)> onPaths) {
 #ifdef __WXMSW__
     // Poll the inbox written by a second launch (see acquire()).
@@ -95,11 +118,11 @@ void SingleInstance::listen(std::function<void(const std::vector<std::string>&)>
             cb(paths);
         }
     };
-    auto* poller = new Poller;  // lives for the whole process
+    auto poller = std::make_unique<Poller>();
     poller->inbox = fs::path(endpoint_).parent_path() / "instance.inbox";
     poller->cb = std::move(onPaths);
     poller->Start(400);
-    return;
+    poller_ = std::move(poller);
 #else
     server_ = std::make_unique<InstanceServer>();
     server_->onPaths = std::move(onPaths);

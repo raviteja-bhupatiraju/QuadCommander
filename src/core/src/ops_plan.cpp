@@ -121,7 +121,7 @@ private:
         case OpKind::Move:
             break;
         }
-        const auto dst = destDir / src.filename();
+        auto dst = destDir / src.filename();
         if (!check_transfer(src, *st, destDir, dst)) {
             return;
         }
@@ -135,12 +135,17 @@ private:
     }
 
     // Folder-into-itself and self-overwrite checks. Returns false when the source is rejected.
-    bool check_transfer(const fs::path& src, const FileStat& st, const fs::path& destDir, const fs::path& dst) {
+    // A copy into its own folder is not an error: `dst` becomes a free "name (2)" sibling.
+    bool check_transfer(const fs::path& src, const FileStat& st, const fs::path& destDir, fs::path& dst) {
         if (st.is_dir() && !st.is_symlink() && destination_within(src, destDir)) {
             const bool self = is_self(src, destDir);
             issue(Severity::Error, self ? Code::IntoSelf : Code::IntoDescendant, src,
                   self ? "cannot place a folder into itself" : "cannot place a folder into one of its subfolders");
             return false;
+        }
+        if (plan_.kind == OpKind::Copy && is_self(src.parent_path(), destDir)) {
+            dst = unique_name(fs_, dst, st.is_dir() && !st.is_symlink());
+            return true;
         }
         if (is_self(src, dst)) {
             issue(Severity::Error, Code::SelfOverwrite, src, "source and destination are the same file");

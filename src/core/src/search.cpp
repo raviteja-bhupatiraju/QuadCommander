@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <fstream>
 
+#include "qc/listing.hpp"
 #include "qc/path_util.hpp"
 
 namespace qc {
@@ -81,7 +82,7 @@ SearchSummary run_search(IFileSystem& fsys, const SearchSpec& spec, const Cancel
                                   cancel, 4096);
         if (ec && !cancel.cancelled()) {
             ++sum.errors;
-            continue;
+            if (!is_partial_listing(ec)) continue;
         }
         for (std::size_t i = 0; i < listing.size() && !cancel.cancelled(); ++i) {
             const Entry& e = listing[i];

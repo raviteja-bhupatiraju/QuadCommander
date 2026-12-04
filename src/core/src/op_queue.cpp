@@ -121,18 +121,19 @@ std::shared_ptr<FileOpJob> OperationQueue::running_job(JobId id) const {
 }
 
 void OperationQueue::finish(JobId id, JobSummary summary) {
+    const auto done = std::make_shared<const JobSummary>(std::move(summary));
     {
         std::lock_guard lock(mu_);
         auto& e = entries_.at(id);
-        e.info.state = summary.state;
-        e.summary = summary;
+        e.info.state = done->state;
+        e.summary = done;
         for (const auto v : e.info.volumes) {
             busyVolumes_.erase(std::ranges::find(busyVolumes_, v));
         }
         trim_finished_locked();
         schedule_locked();
     }
-    guarded([&] { on_finished.emit(id, summary); });
+    guarded([&] { on_finished.emit(id, *done); });
     std::lock_guard lock(mu_);
     --active_;
     idleCv_.notify_all();
@@ -167,7 +168,7 @@ bool OperationQueue::cancel(JobId id) {
             s.kind = it->second.info.kind;
             s.state = JobState::Cancelled;
             it->second.info.state = JobState::Cancelled;
-            it->second.summary = s;
+            it->second.summary = std::make_shared<const JobSummary>(s);
             cancelledWhileQueued = s;
             schedule_locked();  // later jobs may no longer be blocked behind this one
         } else {
@@ -241,7 +242,7 @@ std::vector<JobInfo> OperationQueue::jobs() const {
 std::optional<JobSummary> OperationQueue::summary(JobId id) const {
     std::lock_guard lock(mu_);
     const auto it = entries_.find(id);
-    return it == entries_.end() ? std::nullopt : it->second.summary;
+    return it == entries_.end() || !it->second.summary ? std::nullopt : std::optional(*it->second.summary);
 }
 
 void OperationQueue::wait_idle() {

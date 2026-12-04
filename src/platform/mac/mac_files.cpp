@@ -93,8 +93,11 @@ std::error_code fast_copy_file(const fs::path& src, const fs::path& dst, const C
     struct stat existing {};
     if (!options.overwrite && lstat(dst.c_str(), &existing) == 0) return std::make_error_code(std::errc::file_exists);
 
-    // Everything is staged under a temporary name next to the destination and renamed at the end.
-    const fs::path tmp = dst.parent_path() / temp_name();
+    // Everything is staged under a temporary name next to the destination and renamed at the end,
+    // unless the caller stages already: then `dst` itself is written (cleared first: clonefile and
+    // COPYFILE_EXCL refuse an existing target).
+    const fs::path tmp = options.staged ? dst : dst.parent_path() / temp_name();
+    if (options.staged) unlink(tmp.c_str());
     const auto fail = [&](int e) {
         unlink(tmp.c_str());
         return std::error_code(e, std::generic_category());
@@ -117,6 +120,7 @@ std::error_code fast_copy_file(const fs::path& src, const fs::path& dst, const C
         if (rc != 0) return fail(cancel.cancelled() ? ECANCELED : err);
     }
     if (cancel.cancelled()) return fail(ECANCELED);
+    if (options.staged) return {};
     const int renamed = options.overwrite ? rename(tmp.c_str(), dst.c_str())
                                           : renamex_np(tmp.c_str(), dst.c_str(), RENAME_EXCL);  // no-replace rename
     return renamed == 0 ? std::error_code{} : fail(errno);

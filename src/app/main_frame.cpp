@@ -397,7 +397,7 @@ MainFrame::MainFrame(AppContext& app, Session session)
     restore_workspaces();
     rebase_workspace();
     refresh_workspace_ui();
-    call_later(1500, [this] { preload_workspace_views(); });  // the other open workspaces, out of sight
+    call_later(1500, [self = wxWeakRef<MainFrame>(this)] { if (self) { self->preload_workspace_views(0); } });  // the other open workspaces, out of sight
 #ifdef __WXMSW__
     if (titleMode_) {  // apply WM_NCCALCSIZE: the system caption gives way to our title bar
         ::SetWindowPos(GetHWND(), nullptr, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
@@ -1527,9 +1527,13 @@ void MainFrame::show_current_workspace(PaneView outgoing) {
     refresh_workspace_ui();
 }
 
-void MainFrame::preload_workspace_views() {
-    for (std::size_t i = 0; i < workspaces_.size(); ++i) {
-        if (i != workspaces_.active()) { build_hidden_view(workspaces_.at(i)); }
+// One workspace per timer step, so the UI thread never stalls on a burst of pane construction.
+void MainFrame::preload_workspace_views(std::size_t from) {
+    for (std::size_t i = from; i < workspaces_.size(); ++i) {
+        if (i == workspaces_.active() || views_.contains(workspaces_.at(i).id)) { continue; }
+        build_hidden_view(workspaces_.at(i));
+        call_later(150, [self = wxWeakRef<MainFrame>(this), i] { if (self) { self->preload_workspace_views(i + 1); } });
+        return;
     }
 }
 
@@ -2169,11 +2173,16 @@ void MainFrame::on_fs_event(wxFileSystemWatcherEvent& e) {
         SetStatusText(_("Auto-refresh off"), 1);
         return;
     }
+    const auto now = std::chrono::steady_clock::now();
+    if (dirty_.empty()) { dirtySince_ = now; }
     dirty_.insert(qc::from_utf8(ui::utf8_from_wx(e.GetPath().GetPath())));
     if (!e.GetNewPath().GetFullPath().empty()) {
         dirty_.insert(qc::from_utf8(ui::utf8_from_wx(e.GetNewPath().GetPath())));
     }
-    dirtyTimer_.Start(300, wxTIMER_ONE_SHOT);  // debounce bursts into one incremental refresh
+    // Debounce bursts into one incremental refresh, but never starve it: a folder that is written
+    // continuously still refreshes every kMaxDirtyWait.
+    constexpr auto kMaxDirtyWait = std::chrono::seconds(2);
+    if (now - dirtySince_ < kMaxDirtyWait || !dirtyTimer_.IsRunning()) { dirtyTimer_.Start(300, wxTIMER_ONE_SHOT); }
 }
 
 void MainFrame::flush_dirty() {

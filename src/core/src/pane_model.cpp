@@ -103,6 +103,7 @@ void PaneModel::start_load(Mode mode) {
         listing_ = pending_;
         viewList_ = listing_;
         view_.clear();
+        shownBytesValid_ = false;
         viewCancel_.cancel();
         ++viewGen_;  // a sort of the previous folder may already be posted; it must not apply here
         notify([](PaneObserver& o) { o.on_rows_reset(); });
@@ -153,6 +154,7 @@ void PaneModel::on_batch(std::uint64_t gen, EntryBatch&& b) {
         ++added;
     }
     if (added > 0) {
+        shownBytesValid_ = false;
         notify([added](PaneObserver& o) { o.on_rows_appended(added); });
     }
 }
@@ -162,7 +164,8 @@ void PaneModel::on_done(std::uint64_t gen, std::error_code ec) {
         return;
     }
     loading_ = false;
-    if (ec && ec != std::errc::operation_canceled) {
+    const bool partial = is_partial_listing(ec);  // rows were read, then the read failed: show them, report it
+    if (ec && !partial && ec != std::errc::operation_canceled) {
         notify([](PaneObserver& o) { o.on_loading_changed(false); });
         handle_load_error(ec);
         return;
@@ -183,6 +186,12 @@ void PaneModel::on_done(std::uint64_t gen, std::error_code ec) {
         rebuild_view();
     }
     notify([](PaneObserver& o) { o.on_loading_changed(false); });
+    if (partial) {
+        const auto where = path_;
+        notify([&](PaneObserver& o) {
+            o.on_error(where, ec, qc::format("\"{}\" is only partly listed: {}", to_utf8(where), ec.message()));
+        });
+    }
 }
 
 void PaneModel::handle_load_error(std::error_code ec) {
@@ -230,6 +239,7 @@ void PaneModel::rebuild_view() {
 void PaneModel::apply_view(View&& v, std::shared_ptr<DirListing> over) {
     view_ = std::move(v);
     viewList_ = std::move(over);
+    shownBytesValid_ = false;
     prune_selection();
     notify([](PaneObserver& o) { o.on_rows_reset(); });
 }
@@ -396,13 +406,13 @@ std::int64_t PaneModel::selected_bytes() const {
 }
 
 std::int64_t PaneModel::shown_bytes() const {
-    if (shownBytesGen_ == viewGen_) { return shownBytesCache_; }  // the status line asks on every selection change
+    if (shownBytesValid_) { return shownBytesCache_; }  // the status line asks on every selection change
     std::int64_t total = 0;
     for (std::size_t r = 0; r < view_.size(); ++r) {
         const auto& e = entry(r);
         if (!e.is_dir() || (e.flags & kSizeKnown)) { total += e.size; }
     }
-    shownBytesGen_ = viewGen_;
+    shownBytesValid_ = true;
     shownBytesCache_ = total;
     return total;
 }
@@ -504,16 +514,31 @@ void PaneModel::apply_folder_sizes(std::uint64_t gen, std::vector<std::pair<std:
         dirSizes_[std::move(n)] = bytes;
     }
     if (!sizes.empty() && listing_) {
-        // Copy-on-write: a background sort may be reading the current listing.
-        auto copy = std::make_shared<DirListing>(*listing_);
-        stamp_sizes(*copy);
-        listing_ = std::move(copy);
-        if (!(loading_ && mode_ == Mode::Refresh)) {
-            rebuild_view();
-        }
+        stamp_measured_sizes();
     }
     if (finished && sizeTasks_ > 0 && --sizeTasks_ == 0) {
         notify([](PaneObserver& o) { o.on_sizing_changed(false); });
+    }
+}
+
+// Writes the measured sizes into the current listing: in place when no background sort reads it
+// (a worker holds a reference to the snapshot it sorts), else into a copy. Only a size sort needs
+// a new order; any other view keeps its rows and just repaints.
+void PaneModel::stamp_measured_sizes() {
+    const long owners = 1 + (viewList_ == listing_) + (pending_ == listing_);
+    const bool shared = listing_.use_count() > owners;
+    if (shared) {
+        listing_ = std::make_shared<DirListing>(*listing_);
+    }
+    stamp_sizes(*listing_);
+    const bool refreshing = loading_ && mode_ == Mode::Refresh;
+    if (!refreshing && (shared || options_.sort.key == SortKey::Size)) {
+        rebuild_view();  // a copy must reach the view; a size sort needs the new order
+        return;
+    }
+    if (viewList_ == listing_) {
+        shownBytesValid_ = false;
+        notify([](PaneObserver& o) { o.on_rows_reset(); });
     }
 }
 

@@ -56,3 +56,13 @@ TEST_CASE("utf8 round trip") {
     const std::string s = "caf\xC3\xA9/\xE6\x97\xA5\xE6\x9C\xAC";
     CHECK(qc::to_utf8(qc::from_utf8(s)) == s);
 }
+
+TEST_CASE("descendant detection honours the case rule") {
+    using qc::is_same_or_descendant;
+    CHECK_FALSE(is_same_or_descendant("/a/B", "/a/b/c", true));
+    CHECK(is_same_or_descendant("/a/B", "/a/b/c", false));
+    CHECK(is_same_or_descendant("/a/b", "/A/B", false));
+    CHECK(is_same_or_descendant("/a/\xC3\x9C" "ber", "/a/\xC3\xBC" "ber/x", false));
+    CHECK_FALSE(is_same_or_descendant("/a/\xC3\x9C" "ber", "/a/\xC3\xBC" "ber/x", true));
+    CHECK_FALSE(is_same_or_descendant("/a/b", "/a/BC", false));  // still component-wise
+}

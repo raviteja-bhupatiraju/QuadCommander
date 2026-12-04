@@ -10,6 +10,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <span>
 #include <string>
 #include <system_error>
@@ -73,6 +74,10 @@ struct Plan {
     std::uint64_t totalFiles = 0;
     std::vector<std::uint64_t> volumes;  // sorted, unique: every volume the job touches
     std::vector<PlanIssue> issues;
+    // Set by retry_plan() from the earlier run: folders it created (their FinishDir still stamps
+    // them) and the folder renames conflict resolution decided.
+    std::set<std::filesystem::path> createdDirs;
+    std::vector<std::pair<std::filesystem::path, std::filesystem::path>> redirects;
 
     // Errors forbid running the plan; warnings are for display.
     bool has_errors() const;
@@ -163,9 +168,12 @@ struct JobSummary {
     // Plan steps worth running again: failed, blocked by a failed parent folder, or whose source
     // folder removal was deferred. Feed to retry_plan().
     std::vector<std::size_t> retryIndices;
+    std::set<std::filesystem::path> createdDirs;  // folders this run created (see Plan::createdDirs)
+    std::vector<std::pair<std::filesystem::path, std::filesystem::path>> redirects;
 };
 
-// A plan holding only the steps of `original` that `summary` marks for retry.
+// A plan holding only the steps of `original` that `summary` marks for retry, plus the FinishDir
+// of every folder around them so its times and permissions are stamped after the retried content.
 Plan retry_plan(const Plan& original, const JobSummary& summary);
 
 class FileOpJob {
